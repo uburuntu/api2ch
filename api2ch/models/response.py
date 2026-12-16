@@ -1,124 +1,96 @@
-from typing import List, Optional
+from typing import Annotated
 
-from pydantic import BaseModel, Field, validator
+from pydantic import Field
 
-from api2ch.models.auxiliary import Tag
-from api2ch.models.base import Response
-from api2ch.models.board import Board, BoardInfo, BoardInfoMini
+from api2ch.models.auxiliary import ThreadInfo
+from api2ch.models.base import Base, Items, Text
+from api2ch.models.board import Board
 from api2ch.models.post import Post
-from api2ch.models.thread import Thread, ThreadWithStats
+from api2ch.models.thread import Thread, ThreadSummary
+
+Count = Annotated[int | str, Field(union_mode="left_to_right")]
 
 
-class ResponseThread(Response, BoardInfo):
-    current_thread: str
+class _BoardResponse(Base):
+    board: Board
+    advert_top_image: str | None = None
+    advert_top_link: str | None = None
+    advert_bottom_image: str | None = None
+    advert_bottom_link: str | None = None
+    advert_mobile_image: str | None = None
+    advert_mobile_link: str | None = None
+    board_banner_image: str | None = None
+    board_banner_link: str | None = None
+
+
+class ResponseThread(_BoardResponse):
+    current_thread: int
     files_count: int
-    is_board: int
+    is_board: bool
     is_closed: int
-    is_index: int
+    is_index: bool
     max_num: int
     posts_count: int
-    thread_first_image: str
-    threads: List[Thread]
-    title: str
-    unique_posters: str
+    thread_first_image: Text = ""
+    threads: list[Thread] = Field(min_length=1)
+    title: Text = ""
+    unique_posters: Count | None = None
 
     @property
-    def posts(self) -> List[Post]:
+    def posts(self) -> list[Post]:
+        """Posts in board-number order, including the opening post."""
         return self.threads[0].posts
 
 
-class ResponseThreads(Response):
+class ResponseThreads(Base):
     board: str
-    threads: List[ThreadWithStats]
+    threads: list[ThreadSummary]
 
-    def sorted_by_views(self, reverse: bool = True) -> List[ThreadWithStats]:
-        return sorted(self.threads, key=lambda t: t.views, reverse=reverse)
+    def sorted_by_views(self, reverse: bool = True) -> list[ThreadSummary]:
+        return sorted(self.threads, key=lambda thread: thread.views, reverse=reverse)
 
-    def sorted_by_posts_count(self, reverse: bool = True) -> List[ThreadWithStats]:
-        return sorted(self.threads, key=lambda t: t.posts_count, reverse=reverse)
+    def sorted_by_posts_count(self, reverse: bool = True) -> list[ThreadSummary]:
+        return sorted(self.threads, key=lambda thread: thread.posts_count, reverse=reverse)
 
-    def sorted_by_score(self, reverse: bool = True) -> List[ThreadWithStats]:
-        return sorted(self.threads, key=lambda t: t.score, reverse=reverse)
+    def sorted_by_score(self, reverse: bool = True) -> list[ThreadSummary]:
+        return sorted(self.threads, key=lambda thread: thread.score, reverse=reverse)
 
-    def sorted_by_creation(self, reverse: bool = True) -> List[ThreadWithStats]:
-        return sorted(self.threads, key=lambda t: t.timestamp, reverse=reverse)
+    def sorted_by_creation(self, reverse: bool = True) -> list[ThreadSummary]:
+        return sorted(self.threads, key=lambda thread: thread.timestamp, reverse=reverse)
 
 
-class ResponseCatalog(Response, BoardInfo):
+class ResponseCatalog(_BoardResponse):
     filter: str
-    threads: List[Thread]
+    threads: list[Post]
 
 
-class ResponseCatalogByDate(Response, BoardInfo):
-    filter: str
-    threads: List[Thread]
-
-
-class ResponsePage(Response, BoardInfo):
+class ResponsePage(_BoardResponse):
     board_speed: int
     current_page: int
     current_thread: int
     is_board: bool
     is_index: bool
-    pages: List[int]
-    threads: List[Thread]
+    pages: list[int]
+    threads: list[Thread]
 
 
-class ResponseBoards(Response):
-    boards: List[Board]
-    global_boards: int
-    global_posts: str
-    global_speed: str
-    is_index: int
-    tags: List[Tag]
-    type: int
+# Only success envelopes reach these models. Errors are raised before validation.
+class ResponseThreadInfo(Base):
+    result: int
+    thread: ThreadInfo
 
 
-class ResponseBoardsByTypes(Response):
-    Adult: List[BoardInfoMini] = Field(alias='Взрослым')
-    VideoGames: List[BoardInfoMini] = Field(alias='Игры')
-    Politics: List[BoardInfoMini] = Field(alias='Политика')
-    UserBoards: List[BoardInfoMini] = Field(alias='Пользовательские')
-    Misc: List[BoardInfoMini] = Field(alias='Разное')
-    Art: List[BoardInfoMini] = Field(alias='Творчество')
-    Interests: List[BoardInfoMini] = Field(alias='Тематика')
-    Technology: List[BoardInfoMini] = Field(alias='Техника и софт')
-    JapaneseCulture: List[BoardInfoMini] = Field(alias='Японская культура')
+class ResponseThreadPostsByNum(Base):
+    result: int
+    unique_posters: Count | None = None
+    posts: Items[Post]
 
 
-class ResponseThreadPostsHelper(BaseModel):
-    __root__: List[Post]
+class ResponseSinglePost(Base):
+    result: int
+    post: Post
 
 
-class ResponseThreadPostsByNum(Response):
-    posts: List[Post]
-
-    @classmethod
-    def parse_obj(cls, *args, **kwargs):
-        h = ResponseThreadPostsHelper.parse_obj(*args, **kwargs)
-        return cls(posts=h.__root__)
-
-
-class ResponseThreadPostsByPost(Response):
-    posts: List[Post]
-
-    @classmethod
-    def parse_obj(cls, *args, **kwargs):
-        h = ResponseThreadPostsHelper.parse_obj(*args, **kwargs)
-        return cls(posts=h.__root__)
-
-
-class ResponseSinglePost(Response):
-    post: Optional[Post]
-
-    @classmethod
-    def parse_obj(cls, *args, **kwargs):
-        h = ResponseThreadPostsHelper.parse_obj(*args, **kwargs)
-        return cls(posts=h.__root__)
-
-    @validator('post', pre=True)
-    def parse(cls, v):
-        if isinstance(v, list):
-            if v:
-                return v[0]
-        return None
+ResponseCatalogByDate = ResponseCatalog
+ResponseBoards = list[Board]
+ResponseBoardsByTypes = dict[str, list[Board]]

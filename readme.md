@@ -1,324 +1,105 @@
 # api2ch
 
-[![Python](https://img.shields.io/badge/Python-3.6%20%7C%203.7%20%7C%203.8%20%7C%203.9%20%7C%203.10%20%7C%203.11-blue.svg?longCache=true)]()
-[![PyPI](https://img.shields.io/pypi/v/api2ch.svg)](https://pypi.python.org/pypi/api2ch)
+[![Python Tests](https://github.com/uburuntu/api2ch/actions/workflows/tests.yml/badge.svg)](https://github.com/uburuntu/api2ch/actions/workflows/tests.yml)
+[![PyPI](https://img.shields.io/pypi/v/api2ch.svg)](https://pypi.org/project/api2ch/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-[![Python Tests](https://github.com/uburuntu/api2ch/actions/workflows/tests.yml/badge.svg)](https://github.com/uburuntu/api2ch/actions/workflows/tests.yml)
-[![codecov](https://codecov.io/gh/uburuntu/api2ch/branch/master/graph/badge.svg)](https://codecov.io/gh/uburuntu/api2ch)
+Read public 2ch boards, threads, posts and attachments with Python 3.11+. No login or API key. Version 2 uses HTTPX and typed Pydantic 2 models. The sync and async clients expose the same operations.
 
-⚡️ Async API Wrapper for 2ch Imageboard with typings
+[Agent guide](llms.txt) · [1.x migration](docs/migration-2.md) · [Observed API contract](docs/api-contract.md)
 
-Docs: https://2ch.hk/api/res/1.html
+## Start here
 
-![](https://i.imgur.com/VLbQhEv.jpg)
+Install with `python -m pip install "api2ch>=2,<3"` or run `python -m pip install .` from a checkout.
 
-## 📝 Table of Contents
-
-- [🎒 Installation](#-installation)
-- [🛠 Examples](#-examples)
-  - [Simple](#simple)
-  - [Simple Async](#simple-async)
-  - [Boards](#boards)
-  - [Boards Async](#boards-async)
-  - [Top threads](#top-threads)
-  - [Top Threads Async](#top-threads-async)
-  - [Complex](#complex)
-  - [Complex Async](#complex-async)
-- [📜 Manual](#-manual)
-  - [Methods](#methods)
-  - [Types](#types)
-  - [In case of unsupported types](#in-case-of-unsupported-types)
-- [💬 Contributing](#-contributing)
-- [📝 License](#-license)
-
-
----
-
-## 🎒 Installation
-
-Just
-
-```
-pip install api2ch
-```
-
-## 🛠 Examples
-
-### Simple
-
-```python3
+```python
 from api2ch import Api2ch
 
-api = Api2ch()
-
-resp = api.threads('vg')
-for t in resp.threads[:3]:
-    print(f'— {t.subject}, {t.posts_count} 💬, {t.views} 👁')
+with Api2ch() as api:
+    for summary in api.threads("pr").sorted_by_views()[:3]:
+        print(summary.num, summary.header, summary.views)
 ```
 
-Output:
+Use the lightweight listing to discover a thread. Fetch the full thread once, then request only changes. The cursor is **inclusive**. Pass the last board post number plus one to avoid repeating it.
 
-```text
-— Paradox Thread №6 стрессовый, 771 💬, 1879 👁
-— BioWare General: Varric Tethras Edition, 207 💬, 644 👁
-— Fate/Grand Order #193, 683 💬, 4804 👁
-```
-
-### Simple Async
-
-```python3
+```python
 import asyncio
 
 from api2ch import Api2chAsync
 
 
-async def main():
-    async with Api2chAsync() as api:
-        resp = await api.threads('hw')
-        for t in resp.threads[:3]:
-            print(f'— {t.subject}, {t.posts_count} 💬, {t.views} 👁')
+async def main() -> None:
+    async with Api2chAsync(timeout=15) as api:
+        listing = await api.threads("hw")
+        if not listing.threads:
+            return
+        num = listing.threads[0].num
+        thread = await api.thread("hw", num)
+        print(thread.posts[0].body_text)
+        cursor = thread.posts[-1].num + 1
+        batch = await api.posts_after("hw", num, cursor)
+        for reply in batch.posts:
+            print(reply.num, reply.body_text)
 
 
 asyncio.run(main())
 ```
 
-Output:
+## Choose a read
 
-```text
-— Видеокарты AMD #95, 418 💬, 3778 👁
-— Сап. Впервые в этом разделе. Как научится разбираться в железе?, 3 💬, 9 👁
-— Ноутбукотред №36, 185 💬, 970 👁
+| Call | Return type | Where to look |
+|---|---|---|
+| `boards()` | `list[Board]` | `id`, `name`, `category` and settings |
+| `boards_by_types()` | `dict[str, list[Board]]` | Grouped locally by category |
+| `threads(board)` | `ResponseThreads` | `.threads` contains lightweight `ThreadSummary` objects |
+| `catalog(board)` | `ResponseCatalog` | `.threads` contains opening `Post` objects in activity order |
+| `catalog_by_date(board)` | `ResponseCatalog` | Same shape, in creation order |
+| `page(board, page=0)` | `ResponsePage` | `.threads[i].posts` contains a preview. `0` and `"index"` select the first page |
+| `thread(board, thread)` | `ResponseThread` | `.posts` includes the opener and all replies |
+| `thread_info(board, thread)` | `ThreadInfo` | `.num`, `.timestamp`, `.posts` (reply count) |
+| `posts_after(board, thread, num)` | `ResponseThreadPostsByNum` | `.posts` for board post numbers ≥ `num` |
+| `post(board, num)` | `Post` | A single post by board-wide number |
+| `download(file, destination, ...)` | `DownloadResult` | `.path`, `.bytes_written` and `.skipped` |
+
+Board IDs use lowercase letters, digits and underscores. IDs accept positive integers or ASCII decimal strings. `Post.num` is the board-wide ID. `Post.number` is the optional position within the thread. `post.parent_id` resolves the thread ID even for an opening post.
+
+`post.comment` can contain untrusted HTML. Use `post.body_text` for plain text. Escape user content when rendering. `post.files` is always a list. Models retain unknown fields in `model_extra` and `model_dump()`. Use `api.raw.catalog("pr")` or another named raw read for the original JSON, including nulls and envelope fields.
+
+## Mirrors and downloads
+
+The default origin is `https://2ch.su`. Select a mirror explicitly with `base_url`. A context manager closes its own HTTPX client. Pass `client=` to borrow an existing `httpx.Client` or `httpx.AsyncClient`. Explicit headers and timeouts apply per request, leaving the borrowed client open and its defaults intact.
+
+```python
+from pathlib import Path
+
+from api2ch import Api2ch, File
+
+
+def save_preview(file: File, directory: Path) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    with Api2ch(base_url="https://2ch.hk", timeout=15) as api:
+        saved = api.download(file, directory, thumbnail=True, max_bytes=256 * 1024)
+        return saved.path
 ```
 
-### Boards
+Downloads stream to a temporary file alongside the destination. Existing files are skipped by default. Set `skip_if_exists=False` to replace after success. Use a trusted destination directory and set a byte limit when processing untrusted media. A mirror may redirect media to another 2ch origin.
 
-```python3
-from api2ch import Api2ch
+## Errors and migration
 
-api = Api2ch()
+Catch `Api2chError` for all request failures. `Api2chHTTPError.code` is an HTTP status such as 404. `Api2chUpstreamError.code` is an application code such as −31 for a missing mobile post, even on HTTP 200. `Api2chTimeoutError`, `Api2chTransportError`, `Api2chDecodeError`, `Api2chValidationError` and `Api2chDownloadError` distinguish other failures. Errors carry `.url` and `.message`.
 
-for board in ('tv', 'hw', 'fiz'):
-    c = api.catalog(board)
-    print(f'/{c.board} | {c.board_name}, "{c.board_info_outer}", bump limit: {c.bump_limit}')
+**Breaking changes from 1.x** include the Python 3.11 minimum, HTTPX client injection, a flat list from `boards()`, nested board metadata, and explicit `api.raw` access. The old `/boards.json` and `/makaba/mobile.fcgi` operations are gone. Use `posts_after` with a board post number. The ordinal-based `thread_posts_by_post` has no v2 equivalent. See the [migration table](docs/migration-2.md).
+
+## Development
+
+```sh
+uv sync --locked
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy api2ch
+uv run pytest
+uv run pytest -m integration -v
+uv run python -m build
 ```
 
-Output:
-
-```text
-/tv | Сериалы, "сериалы для домохозяек, игры престолов в /got/", bump limit: 500
-/hw | Компьютерное железо, "железо, видеокарты, ноутбуки, intel, amd, nvidia, ati", bump limit: 500
-/fiz | Физкультура, "физкультура, здоровье, сбросить вес, набрать вес, бицуха", bump limit: 800
-```
-
-### Boards Async
-
-```python3
-import asyncio
-
-from api2ch import Api2chAsync
-
-
-async def main():
-    async with Api2chAsync() as api:
-        coros = [api.catalog(board) for board in ('spc', 'un', 'math')]
-
-        for coro in asyncio.as_completed(coros):
-            c = await coro
-            print(f'/{c.board} | {c.board_name}, "{c.board_info_outer}", bump limit: {c.bump_limit}')
-
-
-asyncio.run(main())
-```
-
-Output:
-
-```text
-/un | Образование, "образование, вуз, школа, поступление, гиа, егэ, уже не школьник", bump limit: 500
-/spc | Космос и астрономия, "космос, астрономия, вселенные, звезды, огурцы", bump limit: 500
-/math | Математика, "Доска о модулях над кольцами, пучках на многообразиях и гомологиях с когомологиями.", bump limit: 500
-```
-
-### Top threads
-
-```python3
-from api2ch import Api2ch
-
-api = Api2ch()
-
-boards = api.boards_by_types()
-for board in boards.Art:
-    threads = api.threads(board.id)
-    top_thread = threads.sorted_by_views()[0]
-    print(f'— /{threads.request.board} | {board.name} | Top thread: {top_thread.subject}, {top_thread.views} 👁')
-```
-
-Output:
-
-```text
-— /di | Столовая | Top thread: НОВОЙ БАНОЧКИ НИТЬ ИДИ, 123475 👁
-— /de | Дизайн | Top thread: Зарплата, 48958 👁
-— /diy | Хобби | Top thread: Кристаллический тред, 1620541 👁
-— /mus | Музыканты | Top thread: Язычковых тред., 153772 👁
-— /pa | Живопись | Top thread: Сталин 3000, 40392 👁
-— /p | Фотография | Top thread: Ссылкотред, 34182 👁
-— /wp | Обои и высокое разрешение | Top thread: Милитари пак, 38348 👁
-— /wrk | Работа и карьера | Top thread: Яндекс Дзена /zen тред 11, 33648 👁
-```
-
-### Top Threads Async
-
-```python3
-import asyncio
-
-from api2ch import Api2chAsync
-
-
-async def main():
-    async with Api2chAsync() as api:
-        boards = await api.boards_by_types()
-
-        coros = [api.threads(board.id) for board in boards.Technology]
-
-        for coro in asyncio.as_completed(coros):
-            threads = await coro
-            top_thread = threads.sorted_by_views()[0]
-            print(f'— /{threads.request.board} | Top thread: {top_thread.subject}, {top_thread.views} 👁')
-
-
-asyncio.run(main())
-```
-
-Output:
-
-```text
-— /ra | Top thread: OsmocomBB - Motorola, 1517590 👁
-— /hw | Top thread: VR тред возрожденный #4, 17638 👁
-— /t | Top thread: Выбираем робот-пылесос, 22336 👁
-— /s | Top thread: Форки лиса, 49613 👁
-— /pr | Top thread: Советов ньюфагу тред, 25838 👁
-— /gd | Top thread: В этом треде ищем напарников для создания своих, 38633 👁
-— /mobi | Top thread: PUBG MOBILE/Пупок мобайл-THREAD, 70643 👁
-```
-
-### Complex
-
-```python3
-import api2ch
-
-api = api2ch.Api2ch()
-
-
-def parse_post(url: str) -> str:
-    valid, board, thread_id = api2ch.parse_url(url)
-    if not valid:
-        raise api2ch.Api2chError(404, 'Invalid URL')
-
-    thread = api.thread(board, thread_id)
-    post = thread.posts[0]
-    text = ''
-
-    text += f'{post.dt().isoformat()} | Пост №{post.post_id}: {post.url(thread.board)}:\n\n'
-    text += f'{post.header}\n' if thread.enable_subject else ''
-    text += f'{post.body_text}\n\n'
-
-    if post.files:
-        text += 'Файлы:\n'
-        for f in post.files:
-            text += f'— {f.original_name}, {f.size_string}: {f.url()}\n'
-
-    return text
-
-
-def pretty_print_post(url: str):
-    try:
-        text = parse_post(url)
-    except api2ch.Api2chError as e:
-        print('Request Error', e.code, e.reason)
-    else:
-        print(text)
-
-
-if __name__ == '__main__':
-    pretty_print_post('https://2ch.hk/cg/res/1323206.html')
-```
-
-Output:
-
-```text
-2018-07-19T10:13:24 | Пост №1323206: https://2ch.hk/cg/res/1323206.html#1323206:
-
-Тред для междоусобных холиваров
-Сравниваем платформы, а так же помогаем ньюфагам определиться с выбором приставки и техническими вопросами.
-
-Обязателен к прочтению FAQ раздела: https://2ch.hk/faq/faq_cg.html
-
-Файлы:
-— изображение.png, 84 Кб: https://2ch.hk/cg/src/1323206/15319844042830.png
-```
-
-### Complex Async
-
-[complex_async.py](examples/complex_async.py), same as previous but:
-
-- `api = api2ch.Api2chAsync()`
-- and `thread = await api.thread(board, thread_id)`
-
-## 📜 Manual
-
-### Methods
-
-`Api2ch` methods (and same for `Api2chAsync` but with `async`):
-
-```python3
-class Api2ch(Api2chBase):
-    ...
-    def thread(self, board: str, thread: Union[str, int]) -> ResponseThread:
-        ...
-    def threads(self, board: str) -> ResponseThreads:
-        ...
-    def catalog(self, board: str) -> ResponseCatalog:
-        ...
-    def catalog_by_date(self, board: str) -> ResponseCatalogByDate:
-        ...
-    def page(self, board: str, page: Union[str, int]) -> ResponsePage:
-        ...
-    def boards(self) -> ResponseBoards:
-        ...
-    def boards_by_types(self) -> ResponseBoardsByTypes:
-        ...
-    def thread_posts_by_num(self, board: str, thread: Union[str, int], num: Union[str, int]) -> ResponseThreadPostsByNum:
-        ...
-    def thread_posts_by_post(self, board: str, thread: Union[str, int], post: Union[str, int]) -> ResponseThreadPostsByPost:
-        ...
-    def single_post(self, board: str, post: Union[str, int]) -> ResponseSinglePost:
-        ...
-```
-
-Also available method `download_thread_media` (default path: `./dowloads_2ch/%thread_id%/`):
-
-```python3
-from api2ch import download_thread_media
-
-download_thread_media(url='https://2ch.hk/api/res/1.html', with_thumbnails=True, skip_if_exists=True)
-```
-
-### Types
-
-This library uses [pydantic](https://github.com/samuelcolvin/pydantic/) for parsing API responses. You can see data models in [api2ch/models](api2ch/models).
-
-### In case of unsupported types
-
-API results can change and the library may not parse the new result. So you can request «raw» dicts:
-
-```python3
-api = Api2ch(raw_results=True)
-```
-
-## 💬 Contributing
-
-Contributions, issues and feature requests are welcome!
-
-## 📝 License
-
-This project is [MIT](LICENSE) licensed.
+Plain `pytest` runs offline. The integration command makes anonymous requests and downloads temporary thumbnails. If the default host is unavailable, run `API2CH_LIVE_BASE_URL=https://2ch.hk uv run pytest -m integration -v`. The [live workflow](.github/workflows/live.yml) runs only on manual dispatch. See [release instructions](RELEASING.md).

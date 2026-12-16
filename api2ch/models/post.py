@@ -1,44 +1,58 @@
 import datetime
-from typing import List, Optional, Union
+
+from pydantic import Field
 
 from api2ch.config import API_BASE
 from api2ch.models.auxiliary import BannedStatus
-from api2ch.models.base import Base
-from api2ch.models.file import File, Image, Sticker, Video
+from api2ch.models.base import Base, Items, Text
+from api2ch.models.file import File
 from api2ch.utils import clear_html, convert_html
 
 
 class Post(Base):
-    subject: str
+    num: int
+    parent: int
+    board: str
+    timestamp: int
+    lasthit: int
+    date: str
+    comment: str
+    views: int
+    sticky: int
+    endless: int
+    closed: int
+    banned: BannedStatus | int
+    op: int
+    subject: Text = ""
+    files: Items[File] = Field(default_factory=list)
+    email: Text = ""
+    name: Text = ""
+    trip: Text = ""
+    icon: str | None = None
+    trip_style: str | None = None
+    tags: str | None = None
+    likes: int | None = None
+    dislikes: int | None = None
+    number: int | None = None
+    files_count: int | None = None
+    posts_count: int | None = None
 
     @property
-    def header(self):
+    def is_op(self) -> bool:
+        """The opening post has parent 0. The wire op flag is an author mark."""
+        return self.parent == 0
+
+    @property
+    def header(self) -> str:
         return clear_html(self.subject)
 
-    comment: str
-
     @property
-    def body(self):
+    def body(self) -> str:
         return convert_html(self.comment)
 
     @property
-    def body_text(self):
+    def body_text(self) -> str:
         return clear_html(self.comment)
-
-    files: List[Union[Image, Video, Sticker, File]]
-    timestamp: int
-    date: str
-
-    def dt(self, tz=None) -> datetime.datetime:
-        return datetime.datetime.fromtimestamp(self.timestamp, tz=tz)
-
-    lasthit: int
-
-    def dt_last_post(self, tz=None) -> datetime.datetime:
-        return datetime.datetime.fromtimestamp(self.lasthit, tz=tz)
-
-    num: int
-    parent: int
 
     @property
     def post_id(self) -> int:
@@ -48,22 +62,11 @@ class Post(Base):
     def parent_id(self) -> int:
         return self.parent or self.num
 
-    def url(self, board: str):
-        return f'{API_BASE}/{board}/res/{self.parent_id}.html#{self.post_id}'
+    def dt(self, tz: datetime.tzinfo | None = None) -> datetime.datetime:
+        return datetime.datetime.fromtimestamp(self.timestamp, tz=tz)
 
-    banned: BannedStatus
-    closed: bool
-    op: bool
-    endless: bool
-    sticky: int
+    def dt_last_post(self, tz: datetime.tzinfo | None = None) -> datetime.datetime:
+        return datetime.datetime.fromtimestamp(self.lasthit, tz=tz)
 
-    email: str
-    name: str
-    trip: str
-
-    number: Optional[int]
-    tags: Optional[str]
-    trip_type: Optional[str]
-    unique_posters: Optional[str]
-    files_count: Optional[int]
-    posts_count: Optional[int]
+    def url(self, base_url: str = API_BASE) -> str:
+        return f"{base_url.rstrip('/')}/{self.board}/res/{self.parent_id}.html#{self.post_id}"

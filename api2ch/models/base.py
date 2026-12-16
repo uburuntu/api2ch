@@ -1,34 +1,15 @@
-from typing import Any, Optional
+from typing import Annotated, TypeVar
 
-from pydantic import BaseConfig, BaseModel, Extra
+from pydantic import BaseModel, BeforeValidator, ConfigDict
+
+T = TypeVar("T")
+
+# The API sometimes serializes empty slices as null. Reject other wrong shapes.
+Items = Annotated[list[T], BeforeValidator(lambda v: [] if v is None else v)]
+Text = Annotated[str, BeforeValidator(lambda v: "" if v is None else v)]
 
 
 class Base(BaseModel):
-    api: Optional[Any]
+    """Unknown wire fields survive validation and model_dump()."""
 
-    class Config(BaseConfig):
-        anystr_strip_whitespace = True
-        extra = Extra.allow
-        use_enum_values = True
-
-
-class Response(Base):
-    request: Optional['Request']
-
-
-class Request(Base):
-    __returning__ = Response
-
-    def url(self, base: str) -> str:
-        raise NotImplementedError
-
-    def do(self, api=None) -> __returning__:
-        api = api or self.api
-        return api.request(self)
-
-    async def do_async(self, api=None) -> __returning__:
-        api = api or self.api
-        return await api.request(self)
-
-
-Response.update_forward_refs()
+    model_config = ConfigDict(extra="allow")

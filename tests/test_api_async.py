@@ -1,47 +1,34 @@
+import httpx
 import pytest
 
-from api2ch import Api2chAsync, Api2chError
+from api2ch import Api2chAsync
 
 
 @pytest.mark.asyncio
-class TestApiAsync:
-    async def test_thread(self, api_async: Api2chAsync):
-        await api_async.thread('api', 1)
+async def test_async_ownership_and_override(handler):
+    def respond(request):
+        assert request.url.host == "2ch.hk"
+        assert request.headers["X-Extra"] == "async"
+        assert request.extensions["timeout"]["read"] == 3
+        return handler(request)
 
-        with pytest.raises(Api2chError):
-            await api_async.thread('b', 1)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond), timeout=3) as client:
+        async with Api2chAsync(
+            client=client, base_url="https://2ch.hk", headers={"X-Extra": "async"}
+        ) as api:
+            assert (await api.boards_by_types())["Technology"][0].id == "pr"
+            assert (await api.single_post("pr", 110)).parent_id == 100
+            assert (await api.thread_posts_by_num("pr", 100, 100)).posts[0].is_op
+            with pytest.raises(ValueError):
+                await api.raw.page("pr", -1)
+        assert not client.is_closed
+        with pytest.raises(RuntimeError):
+            await api.boards()
 
-    async def test_threads(self, api_async: Api2chAsync):
-        (await api_async.threads('b')).sorted_by_views()
-        (await api_async.threads('hw')).sorted_by_posts_count()
-        (await api_async.threads('test')).sorted_by_score()
 
-    async def test_catalog(self, api_async: Api2chAsync):
-        await api_async.catalog('au')
-        await api_async.catalog('fiz')
-        await api_async.catalog('sci')
-
-    async def test_catalog_by_date(self, api_async: Api2chAsync):
-        await api_async.catalog_by_date('au')
-        await api_async.catalog_by_date('fiz')
-        await api_async.catalog_by_date('sci')
-
-    async def test_page(self, api_async: Api2chAsync):
-        await api_async.page('au', 'index')
-        await api_async.page('fiz', 'index')
-        await api_async.page('sci', 'index')
-
-    async def test_boards(self, api_async: Api2chAsync):
-        await api_async.boards()
-
-    async def test_boards_by_types(self, api_async: Api2chAsync):
-        await api_async.boards_by_types()
-
-    async def test_thread_posts_by_num(self, api_async: Api2chAsync):
-        await api_async.thread_posts_by_num('api', 1, 1)
-
-    async def test_thread_posts_by_post(self, api_async: Api2chAsync):
-        await api_async.thread_posts_by_post('api', 1, 1)
-
-    async def test_single_post(self, api_async: Api2chAsync):
-        await api_async.single_post('api', 1)
+@pytest.mark.asyncio
+async def test_async_owned_client():
+    async with Api2chAsync() as api:
+        client = api.client
+    assert client.is_closed
+    await api.aclose()
