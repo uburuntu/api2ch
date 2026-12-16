@@ -1,24 +1,34 @@
+import httpx
 import pytest
 
-from api2ch import Api2chAsync, Api2chUpstreamError
+from api2ch import Api2chAsync
 
 
 @pytest.mark.asyncio
-async def test_current_endpoints(api_async: Api2chAsync) -> None:
-    assert (await api_async.boards())[0].id == "pr"
-    assert (await api_async.threads("pr")).threads[0].num == 100
-    assert (await api_async.catalog("pr")).board.id == "pr"
-    assert (await api_async.catalog_by_date("pr")).filter == "num"
-    assert (await api_async.page("pr")).threads[0].posts[0].files == []
-    assert (await api_async.thread("pr", 100)).posts[0].num == 100
-    assert (await api_async.thread_info("pr", 100)).num == 100
-    assert (await api_async.posts_after("pr", 100, 100)).posts[0].num == 100
-    assert (await api_async.post("pr", 100)).num == 100
+async def test_async_ownership_and_override(handler):
+    def respond(request):
+        assert request.url.host == "2ch.hk"
+        assert request.headers["X-Extra"] == "async"
+        assert request.extensions["timeout"]["read"] == 3
+        return handler(request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond), timeout=3) as client:
+        async with Api2chAsync(
+            client=client, base_url="https://2ch.hk", headers={"X-Extra": "async"}
+        ) as api:
+            assert (await api.boards_by_types())["Technology"][0].id == "pr"
+            assert (await api.single_post("pr", 110)).parent_id == 100
+            assert (await api.thread_posts_by_num("pr", 100, 100)).posts[0].is_op
+            with pytest.raises(ValueError):
+                await api.raw.page("pr", -1)
+        assert not client.is_closed
+        with pytest.raises(RuntimeError):
+            await api.boards()
 
 
 @pytest.mark.asyncio
-async def test_raw_and_upstream_error(api_async: Api2chAsync) -> None:
-    assert (await api_async.raw.boards())[0]["future_setting"] is True
-    with pytest.raises(Api2chUpstreamError) as error:
-        await api_async.raw.get("/missing")
-    assert error.value.code == -3
+async def test_async_owned_client():
+    async with Api2chAsync() as api:
+        client = api.client
+    assert client.is_closed
+    await api.aclose()

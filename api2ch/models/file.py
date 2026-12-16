@@ -16,6 +16,7 @@ class FileType(IntEnum):
     webm = 6
     mp3 = 7
     ogg = 8
+    webp = 9
     mp4 = 10
     sticker = 100
 
@@ -30,6 +31,7 @@ class File(Base):
     height: int
     tn_width: int
     tn_height: int
+    tn_size: int | None = None
     fullname: str | None = None
     displayname: str | None = None
     md5: str | None = None

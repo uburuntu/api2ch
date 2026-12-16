@@ -1,5 +1,5 @@
-import copy
 import json
+import socket
 from pathlib import Path
 
 import httpx
@@ -9,87 +9,90 @@ import pytest_asyncio
 from api2ch import Api2ch, Api2chAsync
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(autouse=True)
+def offline_by_default(request, monkeypatch):
+    if request.node.get_closest_marker("integration") is None:
+
+        def deny(*args, **kwargs):
+            pytest.fail("network access from an offline test")
+
+        monkeypatch.setattr(socket.socket, "connect", deny)
+
+
+@pytest.fixture
 def wire() -> dict:
     path = Path(__file__).parent / "fixtures" / "current_api.json"
     return json.loads(path.read_text(encoding="utf-8"))
 
 
 @pytest.fixture
-def handler(wire: dict):
-    board = wire["board"]
-    post = wire["post"]
-    summary = wire["summary"]
-    post_with_file = copy.deepcopy(post)
-    post_with_file["files"] = [wire["file"]]
+def routes(wire):
+    board = {**wire["board"], "future_setting": True}
+    op = {**wire["post"], "files": [wire["file"]]}
+    posts = [
+        op,
+        {**wire["post"], "num": 110, "number": 2, "parent": 100},
+        {**wire["post"], "num": 122, "number": 3, "parent": 100},
+    ]
+    mobile = [{k: v for k, v in p.items() if k != "number"} for p in posts]
+    preview = {**mobile[0], "files_count": 1, "posts_count": 2}
+    catalog = {**wire["catalog"], "board": board, "threads": [preview]}
+    page = {
+        **wire["page"],
+        "board": board,
+        "threads": [
+            {"thread_num": 100, "files_count": 1, "posts_count": 2, "posts": [preview, *mobile[1:]]}
+        ],
+    }
+    return {
+        "/api/mobile/v2/boards": [board],
+        "/pr/threads.json": {"board": "pr", "threads": [wire["summary"]]},
+        "/pr/catalog.json": catalog,
+        "/pr/catalog_num.json": {**catalog, "filter": "num"},
+        "/pr/index.json": page,
+        "/pr/1.json": {**page, "current_page": 1},
+        "/pr/res/100.json": {**wire["thread"], "board": board, "threads": [{"posts": posts}]},
+        "/api/mobile/v2/info/pr/100": {
+            "result": 1,
+            "thread": {"num": 100, "timestamp": 1700000000, "posts": 2},
+        },
+        "/api/mobile/v2/after/pr/100/100": {"result": 1, "unique_posters": 2, "posts": mobile},
+        "/api/mobile/v2/after/pr/100/110": {"result": 1, "unique_posters": 2, "posts": mobile[1:]},
+        "/api/mobile/v2/after/pr/100/123": {"result": 1, "unique_posters": 2, "posts": []},
+        "/api/mobile/v2/post/pr/100": {"result": 1, "post": mobile[0]},
+        "/api/mobile/v2/post/pr/110": {"result": 1, "post": mobile[1]},
+        "/api/mobile/v2/info/missing/1": wire["no_board"],
+        "/api/mobile/v2/info/pr/1": wire["no_thread"],
+        "/api/mobile/v2/post/pr/1": wire["no_post"],
+        "/api/mobile/v2/after/pr/1/1": wire["no_post"],
+    }
 
+
+@pytest.fixture
+def handler(routes):
     def response(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
         path = request.url.path
-        routes = {
-            "/api/mobile/v2/boards": [board],
-            "/pr/threads.json": {"board": "pr", "threads": [summary]},
-            "/pr/catalog.json": {
-                "board": board,
-                "filter": "date",
-                "threads": [post_with_file],
-            },
-            "/pr/catalog_num.json": {"board": board, "filter": "num", "threads": [post]},
-            "/pr/index.json": {
-                "board": board,
-                "board_speed": 1,
-                "current_page": 0,
-                "current_thread": 0,
-                "is_board": True,
-                "is_index": True,
-                "pages": [0],
-                "threads": [
-                    {"thread_num": 100, "files_count": 0, "posts_count": 1, "posts": [post]}
-                ],
-            },
-            "/pr/res/100.json": {
-                "board": board,
-                "current_thread": 100,
-                "files_count": 0,
-                "is_board": False,
-                "is_closed": 0,
-                "is_index": False,
-                "max_num": 100,
-                "posts_count": 1,
-                "thread_first_image": "",
-                "threads": [{"posts": [post]}],
-                "title": "Fixture subject",
-                "unique_posters": 1,
-            },
-            "/api/mobile/v2/info/pr/100": {
-                "result": 1,
-                "thread": {"num": 100, "timestamp": 1700000000, "posts": 1},
-            },
-            "/api/mobile/v2/after/pr/100/100": {"result": 1, "unique_posters": 1, "posts": [post]},
-            "/api/mobile/v2/post/pr/100": {"result": 1, "post": post},
-            "/missing": {"result": 0, "error": {"code": -3, "message": "Thread is gone"}},
-            "/bad-schema": {"board": 7},
-        }
-        if path == "/malformed":
-            return httpx.Response(200, content=b"not json", request=request)
-        if path == "/http-error":
-            return httpx.Response(503, request=request)
-        payload = routes.get(path)
-        if payload is None:
-            return httpx.Response(404, request=request)
-        return httpx.Response(200, json=copy.deepcopy(payload), request=request)
+        if path not in routes:
+            return httpx.Response(404, text="<html>Not found</html>")
+        return httpx.Response(200, json=routes[path])
 
     return response
 
 
 @pytest.fixture
 def api(handler):
-    client = httpx.Client(transport=httpx.MockTransport(handler))
-    with client, Api2ch(client=client) as value:
-        yield value
+    with (
+        httpx.Client(transport=httpx.MockTransport(handler)) as client,
+        Api2ch(client=client) as api,
+    ):
+        yield api
 
 
 @pytest_asyncio.fixture
 async def api_async(handler):
-    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    async with client, Api2chAsync(client=client) as value:
-        yield value
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client,
+        Api2chAsync(client=client) as api,
+    ):
+        yield api

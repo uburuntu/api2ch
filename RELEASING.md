@@ -13,8 +13,8 @@ Releases are published to PyPI by GitHub Actions. The workflow builds and checks
 
 ## Release
 
-1. Set `api2ch.__version__` to the release version and merge the change.
-2. Run the manual live API workflow and confirm that the current contract checks pass.
+1. Update `version` in `pyproject.toml` and `VERSION` in `api2ch/config.py`, run `uv lock`, and merge the change.
+2. Run the **Live read-only API** workflow and confirm that the current contract checks pass.
 3. Create a GitHub release whose tag is `v` followed by the same version, for example `v2.0.0`.
 4. Publish the GitHub release.
 5. Review the completed build job and approve the `pypi` environment deployment.

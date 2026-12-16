@@ -21,19 +21,31 @@
     "enable_posting": true,
     "enable_likes": true,
     "enable_oekaki": false,
-    "file_types": ["jpg", "png"],
+    "file_types": [
+      "jpg",
+      "png"
+    ],
     "max_comment": 15000,
     "max_files_size": 40960,
-    "future_setting": true
+    "tags": [
+      "sample"
+    ],
+    "icons": [
+      {
+        "num": 1,
+        "name": "Icon",
+        "url": "/icons/1.png"
+      }
+    ]
   },
   "file": {
-    "name": "100.png",
-    "fullname": "example.png",
-    "displayname": "example.png",
-    "path": "/pr/src/100.png",
-    "thumbnail": "/pr/thumb/100s.png",
+    "name": "100.webp",
+    "fullname": "example.webp",
+    "displayname": "example.webp",
+    "path": "/pr/src/100/100.webp",
+    "thumbnail": "/pr/thumb/100/100s.jpg",
     "md5": "fixture",
-    "type": 999,
+    "type": 9,
     "size": 2,
     "width": 10,
     "height": 10,
@@ -56,19 +68,91 @@
     "endless": 0,
     "closed": 0,
     "banned": 0,
-    "op": 1,
+    "op": 0,
     "name": "Anonymous",
     "trip": "",
-    "tags": null
+    "tags": "sample",
+    "number": 1
   },
   "summary": {
     "num": 100,
     "timestamp": 1700000000,
     "lasthit": 1700000010,
     "views": 5,
-    "posts_count": 1,
+    "posts_count": 2,
     "score": 0.5,
     "subject": "Fixture subject",
     "comment": "Fixture body"
+  },
+  "page": {
+    "advert_bottom_image": "",
+    "advert_bottom_link": "",
+    "advert_mobile_image": "",
+    "advert_mobile_link": "",
+    "advert_top_image": "",
+    "advert_top_link": "",
+    "board_banner_image": "",
+    "board_banner_link": "",
+    "board_speed": 1,
+    "current_page": 0,
+    "current_thread": 0,
+    "is_board": true,
+    "is_index": false,
+    "pages": [
+      0,
+      1
+    ]
+  },
+  "catalog": {
+    "advert_bottom_image": "",
+    "advert_bottom_link": "",
+    "advert_mobile_image": "",
+    "advert_mobile_link": "",
+    "advert_top_image": "",
+    "advert_top_link": "",
+    "board_banner_image": "",
+    "board_banner_link": "",
+    "filter": "standart"
+  },
+  "thread": {
+    "advert_bottom_image": "",
+    "advert_bottom_link": "",
+    "advert_mobile_image": "",
+    "advert_mobile_link": "",
+    "advert_top_image": "",
+    "advert_top_link": "",
+    "board_banner_image": "",
+    "board_banner_link": "",
+    "current_thread": 100,
+    "files_count": 1,
+    "is_board": false,
+    "is_closed": 0,
+    "is_index": false,
+    "max_num": 122,
+    "posts_count": 3,
+    "thread_first_image": "",
+    "title": "Example",
+    "unique_posters": 2
+  },
+  "no_board": {
+    "error": {
+      "code": -2,
+      "message": "Доска не существует."
+    },
+    "result": 0
+  },
+  "no_thread": {
+    "error": {
+      "code": -3,
+      "message": "Тред не существует."
+    },
+    "result": 0
+  },
+  "no_post": {
+    "error": {
+      "code": -31,
+      "message": "Пост не существует."
+    },
+    "result": 0
   }
 }

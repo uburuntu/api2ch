@@ -21,6 +21,8 @@ class UpstreamError(Base):
 
 
 class ThreadInfo(Base):
+    """Mobile thread metadata. posts counts replies, excluding the OP."""
+
     num: int
     timestamp: int
     posts: int

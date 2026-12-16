@@ -1,15 +1,13 @@
 import datetime
 
-from pydantic import Field
-
 from api2ch.config import API_BASE
-from api2ch.models.base import Base
+from api2ch.models.base import Base, Text
 from api2ch.models.post import Post
 from api2ch.utils import clear_html, convert_html
 
 
 class Thread(Base):
-    posts: list[Post] = Field(default_factory=list)
+    posts: list[Post]
     thread_num: int | None = None
     files_count: int | None = None
     posts_count: int | None = None
@@ -22,8 +20,8 @@ class ThreadSummary(Base):
     views: int
     posts_count: int
     score: float
-    subject: str = ""
-    comment: str = ""
+    subject: Text = ""
+    comment: Text = ""
 
     @property
     def thread_id(self) -> int:

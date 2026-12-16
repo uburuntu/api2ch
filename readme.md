@@ -1,38 +1,26 @@
 # api2ch
 
-[![Python](https://img.shields.io/badge/Python-3.14-blue.svg)](https://www.python.org/)
+[![Python Tests](https://github.com/uburuntu/api2ch/actions/workflows/tests.yml/badge.svg)](https://github.com/uburuntu/api2ch/actions/workflows/tests.yml)
 [![PyPI](https://img.shields.io/pypi/v/api2ch.svg)](https://pypi.org/project/api2ch/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-[![Python Tests](https://github.com/uburuntu/api2ch/actions/workflows/tests.yml/badge.svg)](https://github.com/uburuntu/api2ch/actions/workflows/tests.yml)
-[![codecov](https://codecov.io/gh/uburuntu/api2ch/branch/master/graph/badge.svg)](https://codecov.io/gh/uburuntu/api2ch)
+Read public 2ch boards, threads, posts and attachments with Python 3.11+. No login or API key. Version 2 uses HTTPX and typed Pydantic 2 models. The sync and async clients expose the same operations.
 
-⚡ Typed synchronous and asynchronous clients for the read-only 2ch API.
+[Agent guide](llms.txt) · [1.x migration](docs/migration-2.md) · [Observed API contract](docs/api-contract.md)
 
-Version 2 uses the current `/api/mobile/v2` endpoints, HTTPX and native Pydantic 2 models. It requires Python 3.14 or newer.
+## Start here
 
-## 🎒 Installation
-
-```console
-pip install api2ch
-```
-
-## 🛠 Examples
-
-### Synchronous
+From a checkout of this version, run `python -m pip install .`. Once 2.0 is published, install with `python -m pip install "api2ch>=2,<3"`.
 
 ```python
 from api2ch import Api2ch
 
 with Api2ch() as api:
-    boards = api.boards()
-    threads = api.threads("pr")
-
-    for thread in threads.sorted_by_views()[:3]:
-        print(thread.num, thread.header, thread.views)
+    for summary in api.threads("pr").sorted_by_views()[:3]:
+        print(summary.num, summary.header, summary.views)
 ```
 
-### Asynchronous
+Use the lightweight listing to discover a thread. Fetch the full thread once, then request only changes. The cursor is **inclusive**. Pass the last board post number plus one to avoid repeating it.
 
 ```python
 import asyncio
@@ -41,74 +29,77 @@ from api2ch import Api2chAsync
 
 
 async def main() -> None:
-    async with Api2chAsync() as api:
-        threads = await api.threads("hw")
-        thread = await api.thread("hw", threads.threads[0].num)
+    async with Api2chAsync(timeout=15) as api:
+        listing = await api.threads("hw")
+        if not listing.threads:
+            return
+        num = listing.threads[0].num
+        thread = await api.thread("hw", num)
         print(thread.posts[0].body_text)
+        cursor = thread.posts[-1].num + 1
+        batch = await api.posts_after("hw", num, cursor)
+        for reply in batch.posts:
+            print(reply.num, reply.body_text)
 
 
 asyncio.run(main())
 ```
 
-### Current mobile API
+## Choose a read
+
+| Call | Return type | Where to look |
+|---|---|---|
+| `boards()` | `list[Board]` | `id`, `name`, `category` and settings |
+| `boards_by_types()` | `dict[str, list[Board]]` | Grouped locally by category |
+| `threads(board)` | `ResponseThreads` | `.threads` contains lightweight `ThreadSummary` objects |
+| `catalog(board)` | `ResponseCatalog` | `.threads` contains opening `Post` objects in activity order |
+| `catalog_by_date(board)` | `ResponseCatalog` | Same shape, in creation order |
+| `page(board, page=0)` | `ResponsePage` | `.threads[i].posts` contains a preview. `0` and `"index"` select the first page |
+| `thread(board, thread)` | `ResponseThread` | `.posts` includes the opener and all replies |
+| `thread_info(board, thread)` | `ThreadInfo` | `.num`, `.timestamp`, `.posts` (reply count) |
+| `posts_after(board, thread, num)` | `ResponseThreadPostsByNum` | `.posts` for board post numbers ≥ `num` |
+| `post(board, num)` | `Post` | A single post by board-wide number |
+| `download(file, destination, ...)` | `DownloadResult` | `.path`, `.bytes_written` and `.skipped` |
+
+Board IDs use lowercase letters, digits and underscores. IDs accept positive integers or ASCII decimal strings. `Post.num` is the board-wide ID. `Post.number` is the optional position within the thread. `post.parent_id` resolves the thread ID even for an opening post.
+
+`post.comment` can contain untrusted HTML. Use `post.body_text` for plain text. Escape user content when rendering. `post.files` is always a list. Models retain unknown fields in `model_extra` and `model_dump()`. Use `api.raw.catalog("pr")` or another named raw read for the original JSON, including nulls and envelope fields.
+
+## Mirrors and downloads
+
+The default origin is `https://2ch.su`. Select a mirror explicitly with `base_url`. A context manager closes its own HTTPX client. Pass `client=` to borrow an existing `httpx.Client` or `httpx.AsyncClient`. Explicit headers and timeouts apply per request, leaving the borrowed client open and its defaults intact.
 
 ```python
-with Api2ch() as api:
-    thread_id = api.threads("pr").threads[0].num
-    info = api.thread_info("pr", thread_id)
-    new_posts = api.posts_after("pr", thread_id, thread_id)
-    opening_post = api.post("pr", thread_id)
+from pathlib import Path
+
+from api2ch import Api2ch, File
+
+
+def save_preview(file: File, directory: Path) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    with Api2ch(base_url="https://2ch.hk", timeout=15) as api:
+        saved = api.download(file, directory, thumbnail=True, max_bytes=256 * 1024)
+        return saved.path
 ```
 
-`boards_by_types()` now returns a dynamic `dict[str, list[Board]]`; categories are no longer fixed translated attributes.
+Downloads stream to a temporary file alongside the destination. Existing files are skipped by default. Set `skip_if_exists=False` to replace after success. Use a trusted destination directory and set a byte limit when processing untrusted media. A mirror may redirect media to another 2ch origin.
 
-### Raw JSON
+## Errors and migration
 
-Typed calls never fall back to unvalidated data. Use the explicit raw namespace when the original JSON is needed:
+Catch `Api2chError` for all request failures. `Api2chHTTPError.code` is an HTTP status such as 404. `Api2chUpstreamError.code` is an application code such as −31 for a missing mobile post, even on HTTP 200. `Api2chTimeoutError`, `Api2chTransportError`, `Api2chDecodeError`, `Api2chValidationError` and `Api2chDownloadError` distinguish other failures. Errors carry `.url` and `.message`.
 
-```python
-with Api2ch() as api:
-    payload = api.raw.catalog("pr")
-```
+**Breaking changes from 1.x** include the Python 3.11 minimum, HTTPX client injection, a flat list from `boards()`, nested board metadata, and explicit `api.raw` access. The old `/boards.json` and `/makaba/mobile.fcgi` operations are gone. Use `posts_after` with a board post number. The ordinal-based `thread_posts_by_post` has no v2 equivalent. See the [migration table](docs/migration-2.md).
 
-The raw namespace still applies timeout, transport, HTTP, JSON and upstream error handling.
+## Development
 
-## 📜 Methods
-
-| Method | Current route |
-|---|---|
-| `boards()` | `/api/mobile/v2/boards` |
-| `threads(board)` | `/{board}/threads.json` |
-| `catalog(board)` | `/{board}/catalog.json` |
-| `catalog_by_date(board)` | `/{board}/catalog_num.json` |
-| `page(board, page)` | `/{board}/{page}.json` |
-| `thread(board, thread)` | `/{board}/res/{thread}.json` |
-| `thread_info(board, thread)` | `/api/mobile/v2/info/{board}/{thread}` |
-| `posts_after(board, thread, num)` | `/api/mobile/v2/after/{board}/{thread}/{num}` |
-| `post(board, num)` | `/api/mobile/v2/post/{board}/{num}` |
-
-`thread_posts_by_num` and `single_post` remain as unambiguous compatibility aliases. The removed ordinal-based `thread_posts_by_post` endpoint has no current upstream equivalent.
-
-## ⚠ Errors and ownership
-
-`Api2chError` has distinct subclasses for timeouts, transport failures, HTTP status failures, upstream error envelopes, malformed JSON and response validation. Error objects retain the URL and, where applicable, an HTTP or upstream error code.
-
-Clients created by api2ch are closed by their context manager. An injected `httpx.Client` or `httpx.AsyncClient` remains owned by the caller.
-
-## 🧪 Development
-
-```console
-uv sync --locked --extra dev
-uv run ruff format --check api2ch tests
-uv run ruff check api2ch tests
+```sh
+uv sync --locked
+uv run ruff check .
+uv run ruff format --check .
 uv run mypy api2ch
-uv run pytest -m "not integration"
+uv run pytest
+uv run pytest -m integration -v
+uv run python -m build
 ```
 
-The ordinary suite is deterministic and offline. Maintainers can run the small read-only live contract suite with `uv run pytest tests/test_integration.py -v`, or through the manual GitHub Actions input.
-
-See the [verified upstream contract](docs/api-contract.md), [2.0 migration guide](docs/migration-2.md), and [release procedure](RELEASING.md).
-
-## 📝 License
-
-[MIT](LICENSE)
+Plain `pytest` runs offline. The integration command makes anonymous requests and downloads temporary thumbnails. If the default host is unavailable, run `API2CH_LIVE_BASE_URL=https://2ch.hk uv run pytest -m integration -v`. The [live workflow](.github/workflows/live.yml) runs weekly and on manual dispatch. See [release instructions](RELEASING.md).

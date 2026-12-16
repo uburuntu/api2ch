@@ -1,9 +1,10 @@
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from api2ch.api import Api2ch
 from api2ch.config import downloads_dir
-from api2ch.downloads import DownloadResult, download_file
+from api2ch.downloads import DownloadResult
 from api2ch.utils import parse_url
 
 
@@ -28,17 +29,9 @@ def download_thread_media(
 
     destination = path / f"{board}_{thread_id}"
     results: list[DownloadResult] = []
-    with Api2ch() as api:
+    with Api2ch(base_url=f"https://{urlsplit(url).hostname}") as api:
         response = api.thread(board, thread_id)
         for post in response.posts:
             for file in post.files:
-                results.append(
-                    download_file(
-                        file,
-                        destination,
-                        base_url=api.api_base,
-                        skip_if_exists=skip_if_exists,
-                        client=api.client,
-                    )
-                )
+                results.append(api.download(file, destination, skip_if_exists=skip_if_exists))
     return ThreadDownloadResult(tuple(results))

@@ -1,17 +1,18 @@
-import re
-from collections.abc import Mapping
-from typing import Any
-from urllib.parse import urlparse
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Self, TypeVar
 
 import httpx
-from pydantic import TypeAdapter, ValidationError
-from typing_extensions import TypeForm
+from pydantic import JsonValue, TypeAdapter, ValidationError
 
+from api2ch._http import Api2chValidationError, decode, origin, transport_errors
+from api2ch._routes import Id, Routes, paths
 from api2ch.config import API_BASE, DEFAULT_TIMEOUT, USER_AGENT
-from api2ch.models.auxiliary import ThreadInfo
-from api2ch.models.board import Board
-from api2ch.models.post import Post
-from api2ch.models.response import (
+from api2ch.downloads import DownloadResult, download_file, download_file_async
+from api2ch.models import (
+    Board,
+    File,
+    Post,
     ResponseCatalog,
     ResponsePage,
     ResponseSinglePost,
@@ -19,199 +20,81 @@ from api2ch.models.response import (
     ResponseThreadInfo,
     ResponseThreadPostsByNum,
     ResponseThreads,
+    ThreadInfo,
 )
 
-Json = dict[str, Any] | list[Any] | str | int | float | bool | None
-_BOARD = re.compile(r"[a-z0-9_]+")
+T = TypeVar("T")
+_boards = TypeAdapter(list[Board])
 
 
-class Api2chError(Exception):
-    def __init__(self, message: str, *, code: int | None = None, url: str | None = None):
-        super().__init__(message)
-        self.code = code
-        self.reason = message
-        self.url = url
-
-    def __repr__(self) -> str:
-        prefix = f"[{self.code}] " if self.code is not None else ""
-        return f"{type(self).__name__}({prefix}{self.reason})"
-
-
-class Api2chTransportError(Api2chError):
-    pass
-
-
-class Api2chTimeoutError(Api2chTransportError):
-    pass
-
-
-class Api2chHTTPError(Api2chError):
-    pass
-
-
-class Api2chUpstreamError(Api2chError):
-    pass
-
-
-class Api2chResponseError(Api2chError):
-    pass
-
-
-class Api2chValidationError(Api2chResponseError):
-    pass
-
-
-def _board(value: str) -> str:
-    if _BOARD.fullmatch(value) is None:
-        raise ValueError(f"invalid board id: {value!r}")
-    return value
-
-
-def _positive(value: str | int, name: str) -> int:
+def _validate(data: JsonValue, validate: Callable[[JsonValue], T], url: str) -> T:
     try:
-        parsed = int(value)
-    except (TypeError, ValueError) as error:
-        raise ValueError(f"{name} must be a positive integer") from error
-    if parsed < 1:
-        raise ValueError(f"{name} must be a positive integer")
-    return parsed
-
-
-def _page(value: str | int) -> str:
-    if value == "index":
-        return "index"
-    parsed = int(value)
-    if parsed < 0:
-        raise ValueError("page must be 'index' or a non-negative integer")
-    return str(parsed)
-
-
-def _decode(response: httpx.Response) -> Json:
-    try:
-        response.raise_for_status()
-    except httpx.HTTPStatusError as error:
-        raise Api2chHTTPError(
-            f"upstream returned HTTP {response.status_code}",
-            code=response.status_code,
-            url=str(response.url),
-        ) from error
-    try:
-        result: Json = response.json()
-    except ValueError as error:
-        raise Api2chResponseError(
-            "upstream returned malformed JSON", url=str(response.url)
-        ) from error
-    if isinstance(result, Mapping) and result.get("result") == 0:
-        details = result.get("error")
-        if isinstance(details, Mapping):
-            code = details.get("code")
-            message = details.get("message", "upstream request failed")
-            raise Api2chUpstreamError(
-                str(message),
-                code=code if isinstance(code, int) else None,
-                url=str(response.url),
-            )
-        raise Api2chUpstreamError("upstream request failed", url=str(response.url))
-    return result
-
-
-def _validate[T](data: Json, expected: TypeForm[T], url: str) -> T:
-    try:
-        return TypeAdapter(expected).validate_python(data)
+        return validate(data)
     except ValidationError as error:
         raise Api2chValidationError(
             "upstream response did not match the expected schema", url=url
         ) from error
 
 
-class Api2chBase:
-    def __init__(self, *, base_url: str = API_BASE) -> None:
-        self.api_base = self._normalize_base_url(base_url)
+def _group(boards: list[Board]) -> dict[str, list[Board]]:
+    result: dict[str, list[Board]] = {}
+    for board in boards:
+        result.setdefault(board.category, []).append(board)
+    return result
 
-    @staticmethod
-    def _normalize_base_url(value: str) -> str:
-        parsed = urlparse(value)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ValueError("base_url must be an absolute HTTP(S) origin")
-        return value.rstrip("/")
 
-    def set_api_base(self, api_base: str) -> Api2chBase:
-        self.api_base = self._normalize_base_url(api_base)
+class _Base:
+    def __init__(
+        self,
+        base_url: str,
+        timeout: float | httpx.Timeout | None,
+        headers: Mapping[str, str] | None,
+        client: httpx.Client | httpx.AsyncClient | None,
+    ) -> None:
+        self.api_base = origin(base_url)
+        self._closed = False
+        self._owns_client = client is None
+        self._headers = httpx.Headers({"User-Agent": USER_AGENT} if client is None else {})
+        if headers:
+            self._headers.update(headers)
+        if timeout is None:
+            timeout = client.timeout if client is not None else DEFAULT_TIMEOUT
+        self._timeout = timeout
+
+    def set_api_base(self, api_base: str) -> Self:
+        self.api_base = origin(api_base)
         return self
 
-    def reset_api_base(self) -> Api2chBase:
-        self.api_base = API_BASE
-        return self
+    def reset_api_base(self) -> Self:
+        return self.set_api_base(API_BASE)
 
     def _url(self, path: str) -> str:
+        if not path or path.startswith("//") or "://" in path or "\\" in path:
+            raise ValueError("expected a relative API path")
         return f"{self.api_base}/{path.lstrip('/')}"
 
 
-class _RawSync:
-    def __init__(self, api: Api2ch) -> None:
-        self._api = api
+class Api2ch(_Base):
+    """Read-only 2ch client. A supplied HTTPX client stays caller-owned."""
 
-    def get(self, path: str) -> Json:
-        return self._api._get_json(path)
-
-    def boards(self) -> Json:
-        return self.get("/api/mobile/v2/boards")
-
-    def thread(self, board: str, thread: str | int) -> Json:
-        return self.get(f"/{_board(board)}/res/{_positive(thread, 'thread')}.json")
-
-    def threads(self, board: str) -> Json:
-        return self.get(f"/{_board(board)}/threads.json")
-
-    def catalog(self, board: str) -> Json:
-        return self.get(f"/{_board(board)}/catalog.json")
-
-    def catalog_by_date(self, board: str) -> Json:
-        return self.get(f"/{_board(board)}/catalog_num.json")
-
-    def page(self, board: str, page: str | int = "index") -> Json:
-        return self.get(f"/{_board(board)}/{_page(page)}.json")
-
-    def thread_info(self, board: str, thread: str | int) -> Json:
-        return self.get(f"/api/mobile/v2/info/{_board(board)}/{_positive(thread, 'thread')}")
-
-    def posts_after(self, board: str, thread: str | int, num: str | int) -> Json:
-        return self.get(
-            f"/api/mobile/v2/after/{_board(board)}/{_positive(thread, 'thread')}/"
-            f"{_positive(num, 'num')}"
-        )
-
-    def post(self, board: str, num: str | int) -> Json:
-        return self.get(f"/api/mobile/v2/post/{_board(board)}/{_positive(num, 'num')}")
-
-
-class Api2ch(Api2chBase):
     def __init__(
         self,
         *,
         base_url: str = API_BASE,
-        timeout: float | httpx.Timeout = DEFAULT_TIMEOUT,
+        timeout: float | httpx.Timeout | None = None,
         headers: Mapping[str, str] | None = None,
         client: httpx.Client | None = None,
     ) -> None:
-        super().__init__(base_url=base_url)
-        self._timeout = timeout
-        self._headers = {"User-Agent": USER_AGENT, **(headers or {})}
+        super().__init__(base_url, timeout, headers, client)
         self._client = client
-        self._owns_client = client is None
-        self._closed = False
-        self.raw = _RawSync(self)
+        self.raw = Routes(self._get_json)
 
     @property
     def client(self) -> httpx.Client:
         if self._closed:
             raise RuntimeError("client is closed")
         if self._client is None:
-            self._client = httpx.Client(
-                timeout=self._timeout,
-                headers=self._headers,
-                follow_redirects=True,
-            )
+            self._client = httpx.Client(timeout=self._timeout, headers=self._headers)
         return self._client
 
     def close(self) -> None:
@@ -219,145 +102,111 @@ class Api2ch(Api2chBase):
             self._client.close()
         self._closed = True
 
-    def __enter__(self) -> Api2ch:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *args: object) -> None:
         self.close()
 
-    def _get_json(self, path: str) -> Json:
+    def _get_json(self, path: str) -> JsonValue:
         url = self._url(path)
-        try:
-            return _decode(self.client.get(url))
-        except httpx.TimeoutException as error:
-            raise Api2chTimeoutError("upstream request timed out", url=url) from error
-        except httpx.TransportError as error:
-            raise Api2chTransportError("upstream transport failed", url=url) from error
+        with transport_errors(url):
+            return decode(self.client.get(url, headers=self._headers, timeout=self._timeout))
 
-    def _get[T](self, path: str, expected: TypeForm[T]) -> T:
-        url = self._url(path)
-        return _validate(self._get_json(path), expected, url)
+    def _get(self, path: str, validate: Callable[[JsonValue], T]) -> T:
+        return _validate(self._get_json(path), validate, self._url(path))
 
     def boards(self) -> list[Board]:
-        return self._get("/api/mobile/v2/boards", list[Board])
+        """Return every board, including its settings and optional tags and icons."""
+        return self._get(paths.boards(), _boards.validate_python)
 
     def boards_by_types(self) -> dict[str, list[Board]]:
-        result: dict[str, list[Board]] = {}
-        for board in self.boards():
-            result.setdefault(board.category, []).append(board)
-        return result
-
-    def thread(self, board: str, thread: str | int) -> ResponseThread:
-        return self._get(f"/{_board(board)}/res/{_positive(thread, 'thread')}.json", ResponseThread)
+        """Group boards by the server's category text."""
+        return _group(self.boards())
 
     def threads(self, board: str) -> ResponseThreads:
-        return self._get(f"/{_board(board)}/threads.json", ResponseThreads)
+        """Fetch lightweight thread summaries for discovery and sorting."""
+        return self._get(paths.threads(board), ResponseThreads.model_validate)
 
     def catalog(self, board: str) -> ResponseCatalog:
-        return self._get(f"/{_board(board)}/catalog.json", ResponseCatalog)
+        """Fetch opening posts in activity order."""
+        return self._get(paths.catalog(board), ResponseCatalog.model_validate)
 
     def catalog_by_date(self, board: str) -> ResponseCatalog:
-        return self._get(f"/{_board(board)}/catalog_num.json", ResponseCatalog)
+        """Fetch opening posts in creation order."""
+        return self._get(paths.catalog_by_date(board), ResponseCatalog.model_validate)
 
-    def page(self, board: str, page: str | int = "index") -> ResponsePage:
-        return self._get(f"/{_board(board)}/{_page(page)}.json", ResponsePage)
+    def page(self, board: str, page: Id = 0) -> ResponsePage:
+        """Fetch thread previews. Both 0 and 'index' select the first page."""
+        return self._get(paths.page(board, page), ResponsePage.model_validate)
 
-    def thread_info(self, board: str, thread: str | int) -> ThreadInfo:
-        response = self._get(
-            f"/api/mobile/v2/info/{_board(board)}/{_positive(thread, 'thread')}",
-            ResponseThreadInfo,
-        )
-        if response.thread is None:
-            raise Api2chResponseError("upstream response omitted thread information")
-        return response.thread
+    def thread(self, board: str, thread: Id) -> ResponseThread:
+        """Fetch a full thread, including the opening post at .posts[0]."""
+        return self._get(paths.thread(board, thread), ResponseThread.model_validate)
 
-    def posts_after(
-        self, board: str, thread: str | int, num: str | int
-    ) -> ResponseThreadPostsByNum:
+    def thread_info(self, board: str, thread: Id) -> ThreadInfo:
+        """Fetch the thread number, timestamp and reply count."""
+        result = self._get(paths.thread_info(board, thread), ResponseThreadInfo.model_validate)
+        return result.thread
+
+    def posts_after(self, board: str, thread: Id, num: Id) -> ResponseThreadPostsByNum:
+        """Fetch posts with board post number >= num. Poll from last.num + 1."""
         return self._get(
-            f"/api/mobile/v2/after/{_board(board)}/"
-            f"{_positive(thread, 'thread')}/{_positive(num, 'num')}",
-            ResponseThreadPostsByNum,
+            paths.posts_after(board, thread, num), ResponseThreadPostsByNum.model_validate
         )
 
-    def post(self, board: str, num: str | int) -> Post:
-        response = self._get(
-            f"/api/mobile/v2/post/{_board(board)}/{_positive(num, 'num')}",
-            ResponseSinglePost,
+    def post(self, board: str, num: Id) -> Post:
+        """Fetch one post by its board-wide number."""
+        result = self._get(paths.post(board, num), ResponseSinglePost.model_validate)
+        return result.post
+
+    def download(
+        self,
+        file: File,
+        destination: str | Path | None = None,
+        *,
+        thumbnail: bool = False,
+        max_bytes: int | None = None,
+        skip_if_exists: bool = True,
+    ) -> DownloadResult:
+        """Stream an attachment using this client's mirror, headers and timeout."""
+        return download_file(
+            file,
+            destination,
+            base_url=self.api_base,
+            client=self.client,
+            thumbnail=thumbnail,
+            max_bytes=max_bytes,
+            skip_if_exists=skip_if_exists,
+            headers=self._headers,
+            timeout=self._timeout,
         )
-        if response.post is None:
-            raise Api2chResponseError("upstream response omitted the post")
-        return response.post
 
     thread_posts_by_num = posts_after
     single_post = post
 
 
-class _RawAsync:
-    def __init__(self, api: Api2chAsync) -> None:
-        self._api = api
+class Api2chAsync(_Base):
+    """Read-only 2ch client. A supplied HTTPX client stays caller-owned."""
 
-    async def get(self, path: str) -> Json:
-        return await self._api._get_json(path)
-
-    async def boards(self) -> Json:
-        return await self.get("/api/mobile/v2/boards")
-
-    async def thread(self, board: str, thread: str | int) -> Json:
-        return await self.get(f"/{_board(board)}/res/{_positive(thread, 'thread')}.json")
-
-    async def threads(self, board: str) -> Json:
-        return await self.get(f"/{_board(board)}/threads.json")
-
-    async def catalog(self, board: str) -> Json:
-        return await self.get(f"/{_board(board)}/catalog.json")
-
-    async def catalog_by_date(self, board: str) -> Json:
-        return await self.get(f"/{_board(board)}/catalog_num.json")
-
-    async def page(self, board: str, page: str | int = "index") -> Json:
-        return await self.get(f"/{_board(board)}/{_page(page)}.json")
-
-    async def thread_info(self, board: str, thread: str | int) -> Json:
-        return await self.get(f"/api/mobile/v2/info/{_board(board)}/{_positive(thread, 'thread')}")
-
-    async def posts_after(self, board: str, thread: str | int, num: str | int) -> Json:
-        return await self.get(
-            f"/api/mobile/v2/after/{_board(board)}/{_positive(thread, 'thread')}/"
-            f"{_positive(num, 'num')}"
-        )
-
-    async def post(self, board: str, num: str | int) -> Json:
-        return await self.get(f"/api/mobile/v2/post/{_board(board)}/{_positive(num, 'num')}")
-
-
-class Api2chAsync(Api2chBase):
     def __init__(
         self,
         *,
         base_url: str = API_BASE,
-        timeout: float | httpx.Timeout = DEFAULT_TIMEOUT,
+        timeout: float | httpx.Timeout | None = None,
         headers: Mapping[str, str] | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> None:
-        super().__init__(base_url=base_url)
-        self._timeout = timeout
-        self._headers = {"User-Agent": USER_AGENT, **(headers or {})}
+        super().__init__(base_url, timeout, headers, client)
         self._client = client
-        self._owns_client = client is None
-        self._closed = False
-        self.raw = _RawAsync(self)
+        self.raw = Routes(self._get_json)
 
     @property
     def client(self) -> httpx.AsyncClient:
         if self._closed:
             raise RuntimeError("client is closed")
         if self._client is None:
-            self._client = httpx.AsyncClient(
-                timeout=self._timeout,
-                headers=self._headers,
-                follow_redirects=True,
-            )
+            self._client = httpx.AsyncClient(timeout=self._timeout, headers=self._headers)
         return self._client
 
     async def close(self) -> None:
@@ -365,77 +214,89 @@ class Api2chAsync(Api2chBase):
             await self._client.aclose()
         self._closed = True
 
-    async def __aenter__(self) -> Api2chAsync:
+    aclose = close
+
+    async def __aenter__(self) -> Self:
         return self
 
     async def __aexit__(self, *args: object) -> None:
         await self.close()
 
-    async def _get_json(self, path: str) -> Json:
+    async def _get_json(self, path: str) -> JsonValue:
         url = self._url(path)
-        try:
-            return _decode(await self.client.get(url))
-        except httpx.TimeoutException as error:
-            raise Api2chTimeoutError("upstream request timed out", url=url) from error
-        except httpx.TransportError as error:
-            raise Api2chTransportError("upstream transport failed", url=url) from error
+        with transport_errors(url):
+            return decode(await self.client.get(url, headers=self._headers, timeout=self._timeout))
 
-    async def _get[T](self, path: str, expected: TypeForm[T]) -> T:
-        url = self._url(path)
-        return _validate(await self._get_json(path), expected, url)
+    async def _get(self, path: str, validate: Callable[[JsonValue], T]) -> T:
+        return _validate(await self._get_json(path), validate, self._url(path))
 
     async def boards(self) -> list[Board]:
-        return await self._get("/api/mobile/v2/boards", list[Board])
+        """Return every board, including its settings and optional tags and icons."""
+        return await self._get(paths.boards(), _boards.validate_python)
 
     async def boards_by_types(self) -> dict[str, list[Board]]:
-        result: dict[str, list[Board]] = {}
-        for board in await self.boards():
-            result.setdefault(board.category, []).append(board)
-        return result
-
-    async def thread(self, board: str, thread: str | int) -> ResponseThread:
-        return await self._get(
-            f"/{_board(board)}/res/{_positive(thread, 'thread')}.json", ResponseThread
-        )
+        """Group boards by the server's category text."""
+        return _group(await self.boards())
 
     async def threads(self, board: str) -> ResponseThreads:
-        return await self._get(f"/{_board(board)}/threads.json", ResponseThreads)
+        """Fetch lightweight thread summaries for discovery and sorting."""
+        return await self._get(paths.threads(board), ResponseThreads.model_validate)
 
     async def catalog(self, board: str) -> ResponseCatalog:
-        return await self._get(f"/{_board(board)}/catalog.json", ResponseCatalog)
+        """Fetch opening posts in activity order."""
+        return await self._get(paths.catalog(board), ResponseCatalog.model_validate)
 
     async def catalog_by_date(self, board: str) -> ResponseCatalog:
-        return await self._get(f"/{_board(board)}/catalog_num.json", ResponseCatalog)
+        """Fetch opening posts in creation order."""
+        return await self._get(paths.catalog_by_date(board), ResponseCatalog.model_validate)
 
-    async def page(self, board: str, page: str | int = "index") -> ResponsePage:
-        return await self._get(f"/{_board(board)}/{_page(page)}.json", ResponsePage)
+    async def page(self, board: str, page: Id = 0) -> ResponsePage:
+        """Fetch thread previews. Both 0 and 'index' select the first page."""
+        return await self._get(paths.page(board, page), ResponsePage.model_validate)
 
-    async def thread_info(self, board: str, thread: str | int) -> ThreadInfo:
-        response = await self._get(
-            f"/api/mobile/v2/info/{_board(board)}/{_positive(thread, 'thread')}",
-            ResponseThreadInfo,
+    async def thread(self, board: str, thread: Id) -> ResponseThread:
+        """Fetch a full thread, including the opening post at .posts[0]."""
+        return await self._get(paths.thread(board, thread), ResponseThread.model_validate)
+
+    async def thread_info(self, board: str, thread: Id) -> ThreadInfo:
+        """Fetch the thread number, timestamp and reply count."""
+        result = await self._get(
+            paths.thread_info(board, thread), ResponseThreadInfo.model_validate
         )
-        if response.thread is None:
-            raise Api2chResponseError("upstream response omitted thread information")
-        return response.thread
+        return result.thread
 
-    async def posts_after(
-        self, board: str, thread: str | int, num: str | int
-    ) -> ResponseThreadPostsByNum:
+    async def posts_after(self, board: str, thread: Id, num: Id) -> ResponseThreadPostsByNum:
+        """Fetch posts with board post number >= num. Poll from last.num + 1."""
         return await self._get(
-            f"/api/mobile/v2/after/{_board(board)}/"
-            f"{_positive(thread, 'thread')}/{_positive(num, 'num')}",
-            ResponseThreadPostsByNum,
+            paths.posts_after(board, thread, num), ResponseThreadPostsByNum.model_validate
         )
 
-    async def post(self, board: str, num: str | int) -> Post:
-        response = await self._get(
-            f"/api/mobile/v2/post/{_board(board)}/{_positive(num, 'num')}",
-            ResponseSinglePost,
+    async def post(self, board: str, num: Id) -> Post:
+        """Fetch one post by its board-wide number."""
+        result = await self._get(paths.post(board, num), ResponseSinglePost.model_validate)
+        return result.post
+
+    async def download(
+        self,
+        file: File,
+        destination: str | Path | None = None,
+        *,
+        thumbnail: bool = False,
+        max_bytes: int | None = None,
+        skip_if_exists: bool = True,
+    ) -> DownloadResult:
+        """Stream an attachment using this client's mirror, headers and timeout."""
+        return await download_file_async(
+            file,
+            destination,
+            base_url=self.api_base,
+            client=self.client,
+            thumbnail=thumbnail,
+            max_bytes=max_bytes,
+            skip_if_exists=skip_if_exists,
+            headers=self._headers,
+            timeout=self._timeout,
         )
-        if response.post is None:
-            raise Api2chResponseError("upstream response omitted the post")
-        return response.post
 
     thread_posts_by_num = posts_after
     single_post = post

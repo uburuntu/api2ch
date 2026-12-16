@@ -1,14 +1,29 @@
+from typing import Annotated
+
 from pydantic import Field
 
-from api2ch.models.auxiliary import ThreadInfo, UpstreamError
-from api2ch.models.base import Base
+from api2ch.models.auxiliary import ThreadInfo
+from api2ch.models.base import Base, Items, Text
 from api2ch.models.board import Board
 from api2ch.models.post import Post
 from api2ch.models.thread import Thread, ThreadSummary
 
+Count = Annotated[int | str, Field(union_mode="left_to_right")]
 
-class ResponseThread(Base):
+
+class _BoardResponse(Base):
     board: Board
+    advert_top_image: str | None = None
+    advert_top_link: str | None = None
+    advert_bottom_image: str | None = None
+    advert_bottom_link: str | None = None
+    advert_mobile_image: str | None = None
+    advert_mobile_link: str | None = None
+    board_banner_image: str | None = None
+    board_banner_link: str | None = None
+
+
+class ResponseThread(_BoardResponse):
     current_thread: int
     files_count: int
     is_board: bool
@@ -16,18 +31,15 @@ class ResponseThread(Base):
     is_index: bool
     max_num: int
     posts_count: int
-    thread_first_image: str
-    threads: list[Thread]
-    title: str
-    unique_posters: int | str
-    advert_mobile_image: str | None = None
-    advert_mobile_link: str | None = None
-    board_banner_image: str | None = None
-    board_banner_link: str | None = None
+    thread_first_image: Text = ""
+    threads: list[Thread] = Field(min_length=1)
+    title: Text = ""
+    unique_posters: Count | None = None
 
     @property
     def posts(self) -> list[Post]:
-        return self.threads[0].posts if self.threads else []
+        """Posts in board-number order, including the opening post."""
+        return self.threads[0].posts
 
 
 class ResponseThreads(Base):
@@ -47,21 +59,12 @@ class ResponseThreads(Base):
         return sorted(self.threads, key=lambda thread: thread.timestamp, reverse=reverse)
 
 
-class ResponseCatalog(Base):
-    board: Board
+class ResponseCatalog(_BoardResponse):
     filter: str
     threads: list[Post]
-    advert_mobile_image: str | None = None
-    advert_mobile_link: str | None = None
-    board_banner_image: str | None = None
-    board_banner_link: str | None = None
 
 
-ResponseCatalogByDate = ResponseCatalog
-
-
-class ResponsePage(Base):
-    board: Board
+class ResponsePage(_BoardResponse):
     board_speed: int
     current_page: int
     current_thread: int
@@ -69,31 +72,25 @@ class ResponsePage(Base):
     is_index: bool
     pages: list[int]
     threads: list[Thread]
-    advert_mobile_image: str | None = None
-    advert_mobile_link: str | None = None
-    board_banner_image: str | None = None
-    board_banner_link: str | None = None
 
 
+# Only success envelopes reach these models. Errors are raised before validation.
 class ResponseThreadInfo(Base):
     result: int
-    thread: ThreadInfo | None = None
-    error: UpstreamError | None = None
+    thread: ThreadInfo
 
 
 class ResponseThreadPostsByNum(Base):
     result: int
-    unique_posters: int | None = None
-    posts: list[Post] = Field(default_factory=list)
-    error: UpstreamError | None = None
+    unique_posters: Count | None = None
+    posts: Items[Post]
 
 
 class ResponseSinglePost(Base):
     result: int
-    post: Post | None = None
-    error: UpstreamError | None = None
+    post: Post
 
 
+ResponseCatalogByDate = ResponseCatalog
 ResponseBoards = list[Board]
 ResponseBoardsByTypes = dict[str, list[Board]]
-ResponseThreadPostsByPost = ResponseThreadPostsByNum

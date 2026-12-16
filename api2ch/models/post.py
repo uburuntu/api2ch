@@ -1,10 +1,10 @@
 import datetime
 
-from pydantic import Field, field_validator
+from pydantic import Field
 
 from api2ch.config import API_BASE
 from api2ch.models.auxiliary import BannedStatus
-from api2ch.models.base import Base
+from api2ch.models.base import Base, Items, Text
 from api2ch.models.file import File
 from api2ch.utils import clear_html, convert_html
 
@@ -23,25 +23,24 @@ class Post(Base):
     closed: int
     banned: BannedStatus | int
     op: int
-    subject: str = ""
-    files: list[File] = Field(default_factory=list)
-    email: str = ""
-    name: str = ""
-    trip: str = ""
+    subject: Text = ""
+    files: Items[File] = Field(default_factory=list)
+    email: Text = ""
+    name: Text = ""
+    trip: Text = ""
     icon: str | None = None
     trip_style: str | None = None
     tags: str | None = None
     likes: int | None = None
     dislikes: int | None = None
     number: int | None = None
-    unique_posters: int | str | None = None
     files_count: int | None = None
     posts_count: int | None = None
 
-    @field_validator("files", mode="before")
-    @classmethod
-    def empty_files(cls, value: object) -> object:
-        return [] if value is None else value
+    @property
+    def is_op(self) -> bool:
+        """The opening post has parent 0. The wire op flag is an author mark."""
+        return self.parent == 0
 
     @property
     def header(self) -> str:
