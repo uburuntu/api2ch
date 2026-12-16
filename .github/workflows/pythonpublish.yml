@@ -1,22 +1,32 @@
-name: Upload Python Package
+name: Publish to PyPI
 
 on:
-  release:
-    types: [ published ]
+  push:
+    branches: [master]
+    paths: [pyproject.toml]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: api2ch-pypi
+  cancel-in-progress: false
+
 jobs:
   build:
-    name: Build and verify distributions
+    if: github.repository == 'uburuntu/api2ch' && github.ref == 'refs/heads/master'
+    name: Verify release from master
     runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.version.outputs.publish }}
 
     steps:
-      - name: Check out release tag
+      - name: Check out the exact triggering commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.release.tag_name }}
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -30,32 +40,62 @@ jobs:
           python -m pip install uv==0.13.15
           uv sync --locked
 
-      - name: Verify tag and package versions
+      - name: Check for a new package version
+        id: version
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          BEFORE: ${{ github.event.before }}
         run: |
           uv run python - <<'PY'
+          import json
           import os
+          import subprocess
+          import tomllib
+          from importlib.metadata import version
+          from pathlib import Path
+          from urllib.request import urlopen
+
+          from packaging.version import Version
+
           import api2ch
 
-          expected_tag = f'v{api2ch.__version__}'
-          release_tag = os.environ['RELEASE_TAG']
-          if release_tag != expected_tag:
-              raise SystemExit(
-                  f'Release tag {release_tag!r} does not match package version {api2ch.__version__!r}'
-              )
+          project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
+          current = project["version"]
+          if project["name"] != "api2ch" or current != api2ch.__version__ or current != version("api2ch"):
+              raise SystemExit("Package name or versions disagree")
+          before = os.environ.get("BEFORE")
+          if before and before != "0" * 40:
+              # The last 1.x commit used setup.py, so its pyproject.toml is absent.
+              previous = subprocess.check_output(["git", "ls-tree", before, "--", "pyproject.toml"])
+              if previous:
+                  data = subprocess.check_output(["git", "show", f"{before}:pyproject.toml"], text=True)
+                  old = tomllib.loads(data)["project"]["version"]
+                  if Version(current) <= Version(old):
+                      print("Package version did not increase")
+                      raise SystemExit(0)
+          with urlopen("https://pypi.org/pypi/api2ch/json", timeout=20) as response:
+              index = json.load(response)
+          if current in index["releases"] or Version(current) <= Version(index["info"]["version"]):
+              print(f"PyPI already has {current} or a newer version")
+              raise SystemExit(0)
+          print(f"Preparing api2ch {current}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("publish=true", file=output)
           PY
 
       - name: Test release source
+        if: steps.version.outputs.publish == 'true'
         run: uv run pytest -m "not integration"
 
       - name: Build distributions
+        if: steps.version.outputs.publish == 'true'
         run: uv run python -m build
 
       - name: Check distributions
+        if: steps.version.outputs.publish == 'true'
         run: uv run python -m twine check --strict dist/*
 
       - name: Test wheel installation
+        if: steps.version.outputs.publish == 'true'
         run: |
           python -m venv "${RUNNER_TEMP}/api2ch-wheel"
           "${RUNNER_TEMP}/api2ch-wheel/bin/python" -m pip install dist/*.whl
@@ -63,6 +103,7 @@ jobs:
           "${RUNNER_TEMP}/api2ch-wheel/bin/python" -c "import api2ch; print(api2ch.__version__)"
 
       - name: Test source distribution installation
+        if: steps.version.outputs.publish == 'true'
         run: |
           python -m venv "${RUNNER_TEMP}/api2ch-sdist"
           "${RUNNER_TEMP}/api2ch-sdist/bin/python" -m pip install dist/*.tar.gz
@@ -70,6 +111,7 @@ jobs:
           "${RUNNER_TEMP}/api2ch-sdist/bin/python" -c "import api2ch; print(api2ch.__version__)"
 
       - name: Upload distributions
+        if: steps.version.outputs.publish == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: python-package-distributions
@@ -79,10 +121,11 @@ jobs:
   publish:
     name: Publish to PyPI
     needs: build
+    if: needs.build.outputs.publish == 'true' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/api2ch
+      url: https://pypi.org/project/api2ch/
     permissions:
       id-token: write
 

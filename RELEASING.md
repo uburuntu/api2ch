@@ -1,22 +1,28 @@
-# Publishing
+# Publishing api2ch
 
-Releases are published to PyPI by GitHub Actions. The workflow builds and checks the wheel and source distribution first, then publishes those exact files with PyPI Trusted Publishing. No PyPI password or API token is stored in GitHub.
+Merging a version increase into `master` publishes the wheel and source distribution to [PyPI](https://pypi.org/project/api2ch/). A direct push to `master` with the same change also triggers publishing. The workflow needs no GitHub release, tag or stored PyPI token.
 
 ## One-time setup
 
-1. Create a `pypi` environment in the GitHub repository and add required reviewers to protect it.
-2. Add a Trusted Publisher for `api2ch` in PyPI with these values:
-   - Owner: `uburuntu`
-   - Repository: `api2ch`
-   - Workflow: `pythonpublish.yml`
-   - Environment: `pypi`
+In the project's [PyPI publishing settings](https://pypi.org/manage/project/api2ch/settings/publishing/), configure a GitHub Trusted Publisher for this exact workflow.
+
+| Field | Value |
+|---|---|
+| Owner | `uburuntu` |
+| Repository | `api2ch` |
+| Workflow filename | `pythonpublish.yml` |
+| Environment | `pypi` |
+
+Use the GitHub [environment settings](https://github.com/uburuntu/api2ch/settings/environments) to restrict the `pypi` deployment environment to the `master` branch. Leave required reviewers off for unattended publishing. Only the upload job in the publishing workflow receives `id-token: write`. It downloads the verified artifacts and uses PyPI Trusted Publishing via OIDC.
 
 ## Release
 
-1. Update `version` in `pyproject.toml` and `VERSION` in `api2ch/config.py`, run `uv lock`, and merge the change.
-2. Run the **Live read-only API** workflow and confirm that the current contract checks pass.
-3. Create a GitHub release whose tag is `v` followed by the same version, for example `v2.0.0`.
-4. Publish the GitHub release.
-5. Review the completed build job and approve the `pypi` environment deployment.
+1. Bump `version` in `pyproject.toml` and `VERSION` in `api2ch/config.py` together. Run `uv lock` and commit the updated lockfile.
+2. Merge the PR after the offline checks pass. The [live suite](.github/workflows/live.yml) is available on demand.
+3. Check [Publish to PyPI](https://github.com/uburuntu/api2ch/actions/workflows/pythonpublish.yml) for the merge commit. It compares versions, runs offline tests, builds the distributions, checks metadata and installs both files before uploading.
 
-The workflow stops before publishing if the tag and package versions do not match, or if either distribution fails its metadata or installation checks.
+The 1.x branch used `setup.py`, so the first merge introducing `pyproject.toml` checks the version against PyPI directly. Later pushes without a version increase skip publishing.
+
+## Recovery
+
+After correcting a publisher or network problem, rerun the failed job on the original commit to reuse its artifacts. Alternatively, manually run **Publish to PyPI** on `master` to retry the current version. Manual runs still check the package identity, installed version and PyPI index. An existing version or a newer PyPI release prevents a fresh upload. If a release was only partially uploaded, inspect its files on PyPI before deciding how to recover.

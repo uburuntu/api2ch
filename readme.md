@@ -10,7 +10,7 @@ Read public 2ch boards, threads, posts and attachments with Python 3.11+. No log
 
 ## Start here
 
-From a checkout of this version, run `python -m pip install .`. Once 2.0 is published, install with `python -m pip install "api2ch>=2,<3"`.
+Install with `python -m pip install "api2ch>=2,<3"` or run `python -m pip install .` from a checkout.
 
 ```python
 from api2ch import Api2ch
@@ -102,4 +102,4 @@ uv run pytest -m integration -v
 uv run python -m build
 ```
 
-Plain `pytest` runs offline. The integration command makes anonymous requests and downloads temporary thumbnails. If the default host is unavailable, run `API2CH_LIVE_BASE_URL=https://2ch.hk uv run pytest -m integration -v`. The [live workflow](.github/workflows/live.yml) runs weekly and on manual dispatch. See [release instructions](RELEASING.md).
+Plain `pytest` runs offline. The integration command makes anonymous requests and downloads temporary thumbnails. If the default host is unavailable, run `API2CH_LIVE_BASE_URL=https://2ch.hk uv run pytest -m integration -v`. The [live workflow](.github/workflows/live.yml) runs only on manual dispatch. See [release instructions](RELEASING.md).
