@@ -3,6 +3,7 @@ import datetime
 from pydantic import Field
 
 from api2ch.config import API_BASE
+from api2ch.links import ThreadLink
 from api2ch.models.auxiliary import BannedStatus
 from api2ch.models.base import Base, Items, Text
 from api2ch.models.file import File
@@ -38,6 +39,10 @@ class Post(Base):
     posts_count: int | None = None
 
     @property
+    def has_files(self) -> bool:
+        return bool(self.files)
+
+    @property
     def is_op(self) -> bool:
         """The opening post has parent 0. The wire op flag is an author mark."""
         return self.parent == 0
@@ -69,4 +74,4 @@ class Post(Base):
         return datetime.datetime.fromtimestamp(self.lasthit, tz=tz)
 
     def url(self, base_url: str = API_BASE) -> str:
-        return f"{base_url.rstrip('/')}/{self.board}/res/{self.parent_id}.html#{self.post_id}"
+        return ThreadLink(self.board, self.parent_id, self.num).url(base_url)

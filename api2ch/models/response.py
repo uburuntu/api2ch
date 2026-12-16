@@ -2,6 +2,7 @@ from typing import Annotated
 
 from pydantic import Field
 
+from api2ch._routes import Id, _number
 from api2ch.models.auxiliary import ThreadInfo
 from api2ch.models.base import Base, Items, Text
 from api2ch.models.board import Board
@@ -35,6 +36,16 @@ class ResponseThread(_BoardResponse):
     threads: list[Thread] = Field(min_length=1)
     title: Text = ""
     unique_posters: Count | None = None
+
+    @property
+    def op(self) -> Post:
+        """The opening post of a full thread."""
+        return self.posts[0]
+
+    def get_post(self, num: Id) -> Post | None:
+        """Look up a loaded post by board-wide number without a network call."""
+        target = _number(num, "num")
+        return next((post for post in self.posts if post.num == target), None)
 
     @property
     def posts(self) -> list[Post]:

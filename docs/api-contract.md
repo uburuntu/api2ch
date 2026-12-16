@@ -44,6 +44,12 @@ For each of `pr`, `hw` and `sci`, a query from the opening post returned that po
 
 The three sampled full threads contained 38, 37 and 40 posts. Mobile `thread.posts` reported 37, 36 and 39 respectively, counting replies. The `op` author mark was zero even on opening posts. Use `parent == 0` to recognize the opener.
 
+## Link resolution and identity checks in 2.1
+
+A link without an anchor uses the thread ID as the mobile post ID. A numeric anchor selects that exact post. In two live samples on `pr` and `hw`, the full threads held 499 and 459 posts and decoded to 704,922 and 372,824 bytes. The matching mobile openers used 993 and 2,073 bytes. Two individual replies used 1,020 and 632 bytes. The sampled post IDs, boards, parent IDs, subjects, comments, timestamps and attachment lists agreed. Mobile posts omitted `number` and their responses lacked board settings. These measurements describe JSON sizes before parsing, not latency or compressed transfer sizes.
+
+Typed reads check response identities against the requested board and resource where available. Link resolution also checks that the returned post belongs to the specified thread. A mismatch raises `Api2chValidationError`. The raw interface retains the original JSON. Historical mirror names are only accepted by link parsing and never added to the media redirect allowlist.
+
 ## Negative responses
 
 | Request for a missing resource | HTTP | Body | Exception and code |

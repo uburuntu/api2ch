@@ -10,7 +10,7 @@ from typing import BinaryIO
 import anyio
 import httpx
 
-from api2ch._http import Api2chDownloadError, check_status, origin, transport_errors
+from api2ch._http import Api2chDownloadError, check_status, transport_errors
 from api2ch.config import API_BASE, DEFAULT_TIMEOUT, USER_AGENT, api_mirrors, downloads_dir
 from api2ch.models.file import File
 
@@ -44,11 +44,7 @@ def _prepare(
     if max_bytes is not None and (type(max_bytes) is not int or max_bytes <= 0):
         raise ValueError("max_bytes must be a positive integer")
     path = file.thumbnail if thumbnail else file.path
-    if not re.fullmatch(r"/?[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*", path) or any(
-        segment in {".", ".."} for segment in path.split("/")
-    ):
-        raise ValueError("unsafe remote file path")
-    url = f"{origin(base_url)}/{path.lstrip('/')}"
+    url = file.url_thumbnail(base_url) if thumbnail else file.url(base_url)
     target = Path(destination) if destination is not None else downloads_dir
     if target.is_symlink():
         raise ValueError("refusing a symlink destination")

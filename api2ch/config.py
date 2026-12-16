@@ -2,7 +2,7 @@ from pathlib import Path
 
 API_BASE = "https://2ch.su"
 DEFAULT_TIMEOUT = 30.0
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 USER_AGENT = f"api2ch/{VERSION} (+https://github.com/uburuntu/api2ch)"
 
 # Compatibility conveniences. Validation no longer relies on frozen board or

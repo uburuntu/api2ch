@@ -1,10 +1,10 @@
-# api2ch 2.0
+# api2ch 2.1
 
 > Typed Python 3.11+ client for anonymous, read-only 2ch JSON and attachments. Sync and async have matching reads. Use package `api2ch`, HTTPX 0.28 and Pydantic 2. No API token or login.
 
 ## Quick start
 
-Install the v2 checkout with `python -m pip install .` or run examples using `uv run`. For a published release use `api2ch>=2,<3`. Check `api2ch.__version__` when adapting older code. The wheel includes this file as `api2ch/llms.txt`.
+Install the v2 checkout with `python -m pip install .` or run examples using `uv run`. For a published release use `api2ch>=2.1,<3`. Check `api2ch.__version__` when adapting older code. The wheel includes this file as `api2ch/llms.txt`.
 
 ```python
 from api2ch import Api2ch, Post
@@ -30,13 +30,65 @@ async def updates(board: str, thread: int, last_seen: int) -> list[Post]:
 
 Reuse a context across many calls. `Api2ch` uses `with` and `httpx.Client`. `Api2chAsync` uses `async with` and `httpx.AsyncClient`. Await every async network operation, including `api.raw.*` and `api.download`. Model properties and sorting helpers are synchronous. Constructors accept keyword arguments `base_url` (default `https://2ch.su`, alternatives `https://2ch.hk` and `https://2ch.org`), `timeout` (seconds or `httpx.Timeout`), `headers` and `client`. Injected clients stay open. No automatic mirror failover. A closed wrapper cannot be reused.
 
-## Pick the smallest read that answers the question
+## Pick the least expensive read
+
+| Task | Method | Cost |
+|---|---|---|
+| Resolve a pasted link | `resolve_post(url)` | One mobile GET for the opener or anchored reply |
+| Show a known post | `post(board, num)` | One mobile GET without the thread, board settings or post ordinal |
+| Find a post in memory | `thread.get_post(num)` | No I/O, linear scan of loaded posts |
+| Rank popular threads | `threads(board).sorted_by_views()` | One summary listing and a local sort |
+| Inspect only the reply count | `thread_info(board, thread)` | One small mobile GET |
+| Monitor changes | `posts_after(board, thread, last_num + 1)` | One GET for the matching posts |
+| Read all replies and settings | `thread(board, thread)` | One GET including all posts and attachments metadata |
+
+### Resolve and render an untrusted URL
+
+```python
+from html import escape
+from api2ch import Api2chAsync, parse_link
+
+
+async def preview(api: Api2chAsync, url: str) -> str | None:
+    link = parse_link(url, base_url=api.api_base)
+    if link is None:
+        return None
+    post = await api.resolve_post(link)
+    return f'<a href="{escape(api.url_for(post), quote=True)}">{post.num}</a> {escape(post.body_text)}'
+```
+
+`parse_link(url)` returns `ThreadLink(board, thread_id, post_id=None)` or `None`. A numeric fragment selects a board-wide post ID. `target_id` defaults to the thread ID and `is_reply` is false for an explicit opener anchor. `resolve_post` accepts either a link object or a URL string. Invalid input raises `ValueError` before I/O. Historical mirrors are recognized only for parsing. Never follow the incoming URL directly. A missing anchor target raises an API error and a mismatched thread raises `Api2chValidationError`. The 2.0 `parse_url` tuple ignores anchors.
+
+### Make a digest or select an attachment
+
+```python
+from api2ch import Api2ch, Post
+
+
+def digest(api: Api2ch, board: str) -> list[tuple[str, str]]:
+    top = api.threads(board).sorted_by_views()[:10]
+    return [(item.display_title, item.url(board, api.api_base)) for item in top]
+
+
+def first_image(api: Api2ch, post: Post) -> str | None:
+    for file in post.files:
+        if file.is_image:
+            try:
+                return api.url_for(file, thumbnail=True)
+            except ValueError:
+                continue
+    return None
+```
+
+`display_title` uses plain subject, then plain comment, then the thread number. Truncate and escape for the destination. `post.has_files`, `file.is_image`, `file.is_video` and `file.mime_type` are metadata hints. Unknown codes can return `None` for MIME. Validate downloaded bytes separately. `api.url_for(post_or_link_or_file)` uses the current mirror and performs no I/O. Invalid media paths raise `ValueError` for URL creation and downloads.
+
+## Endpoint reference
 
 - `boards() -> list[Board]` returns a flat list. Inspect `id`, `name`, `category`, `max_pages`, `bump_limit`, `file_types`, `tags` and `icons`. `boards_by_types()` groups boards in a dict keyed by category text.
 - `threads(board) -> ResponseThreads` has a string `board` and a list of `ThreadSummary` in `.threads`. Use `.sorted_by_views()`, `.sorted_by_posts_count()`, `.sorted_by_score()` or `.sorted_by_creation()`. Each returns a new descending list. Use `summary.num` as the thread ID.
 - `catalog(board)` and `catalog_by_date(board)` return `ResponseCatalog`. `.threads` is a list of opening **posts**, in activity or creation order. Use `.threads[i].files`.
 - `page(board, page=0) -> ResponsePage` has previews in `.threads[i].posts`. Zero and `"index"` select `index.json`. Positive pages use `1.json`, `2.json` etc. See `.pages` and `.current_page`.
-- `thread(board, thread) -> ResponseThread` has all posts in `.posts`, including the opening post. Catalog, page and full thread have a nested `.board.id`.
+- `thread(board, thread) -> ResponseThread` has all posts in `.posts`, including `.op`. Use `.get_post(num)` for a local lookup or `None` if absent. Catalog, page and full thread have a nested `.board.id`.
 - `thread_info(board, thread) -> ThreadInfo` gives `num`, `timestamp` and `posts` (integer reply count excluding the opener).
 - `posts_after(board, thread, num) -> ResponseThreadPostsByNum` returns `.posts` with board IDs **greater than or equal to** `num`. An empty list means no matches. Start with `thread()`, then poll from `last_processed.num + 1`. Board numbers can have gaps. Save the cursor only after processing.
 - `post(board, num) -> Post` returns the post directly. IDs accept positive integers or ASCII decimal strings. Pass board IDs like `"pr"` without slashes. Discover current IDs dynamically.
@@ -55,7 +107,7 @@ Use `post.model_dump(mode="json")` to serialize, `Post.model_validate(data)` to 
 - Catch `Api2chError` for request failures. Inspect `.url`, `.message` and `.code`.
 - `Api2chUpstreamError` means HTTP success with `result=0`. Codes include `-2` missing board, `-3` missing thread via info, `-31` missing post or absent thread via after.
 - `Api2chHTTPError` carries a status such as 404 for missing static JSON. `Api2chTimeoutError` subclasses `Api2chTransportError`.
-- `Api2chDecodeError`, `Api2chValidationError` and `Api2chDownloadError` subclass `Api2chResponseError`. Inspect `__cause__` for underlying validation details. Avoid retrying invalid requests. Back off on transient failures.
+- `Api2chDecodeError`, `Api2chValidationError` and `Api2chDownloadError` subclass `Api2chResponseError`. Wrong board, post or thread identities also raise `Api2chValidationError`. Schema failures include Pydantic details in `__cause__`. Avoid retrying invalid requests. Back off on transient failures.
 - Bad arguments raise `ValueError`. Closed wrappers raise `RuntimeError`. Filesystem failures can raise `OSError`.
 
 ## Maintenance
