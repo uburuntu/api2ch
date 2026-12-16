@@ -11,12 +11,18 @@ from api2ch import Api2ch, Api2chAsync
 
 @pytest.fixture(autouse=True)
 def offline_by_default(request, monkeypatch):
-    if request.node.get_closest_marker("integration") is None:
+    if request.node.get_closest_marker("integration") is not None:
+        return
 
-        def deny(*args, **kwargs):
-            pytest.fail("network access from an offline test")
+    connect = socket.socket.connect
 
-        monkeypatch.setattr(socket.socket, "connect", deny)
+    def local_only(sock, address):
+        # The Windows asyncio event loop builds its wakeup socket pair over TCP.
+        if isinstance(address, tuple) and address[0] in {"127.0.0.1", "::1"}:
+            return connect(sock, address)
+        pytest.fail("network access from an offline test")
+
+    monkeypatch.setattr(socket.socket, "connect", local_only)
 
 
 @pytest.fixture
