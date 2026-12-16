@@ -1,9 +1,8 @@
 import html
 import re
 from html.parser import HTMLParser
-from urllib.parse import urlparse
 
-from api2ch.config import hostname_mirrors
+from api2ch.links import parse_link
 
 
 class _TextExtractor(HTMLParser):
@@ -30,16 +29,9 @@ def prettify_bytes(size: float) -> str:
 
 
 def parse_url(url: str) -> tuple[bool, str, int]:
-    """Parse a 2ch thread URL without relying on a frozen board list."""
-
-    parsed = urlparse(url)
-    if parsed.scheme not in {"http", "https"} or parsed.hostname not in hostname_mirrors:
-        return False, "", 0
-
-    match = re.fullmatch(r"/([a-z0-9_]+)/res/([1-9][0-9]*)\.html/?", parsed.path)
-    if match is None:
-        return False, "", 0
-    return True, match.group(1), int(match.group(2))
+    """Compatibility tuple for callers interested only in the thread."""
+    link = parse_link(url.partition("#")[0])
+    return (True, link.board, link.thread_id) if link else (False, "", 0)
 
 
 def clear_html(text: str) -> str:

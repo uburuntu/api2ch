@@ -10,14 +10,14 @@ Read public 2ch boards, threads, posts and attachments with Python 3.11+. No log
 
 ## Start here
 
-Install with `python -m pip install "api2ch>=2,<3"` or run `python -m pip install .` from a checkout.
+Install with `python -m pip install "api2ch>=2.1,<3"` or run `python -m pip install .` from a checkout.
 
 ```python
 from api2ch import Api2ch
 
 with Api2ch() as api:
     for summary in api.threads("pr").sorted_by_views()[:3]:
-        print(summary.num, summary.header, summary.views)
+        print(summary.num, summary.display_title, summary.views)
 ```
 
 Use the lightweight listing to discover a thread. Fetch the full thread once, then request only changes. The cursor is **inclusive**. Pass the last board post number plus one to avoid repeating it.
@@ -35,7 +35,7 @@ async def main() -> None:
             return
         num = listing.threads[0].num
         thread = await api.thread("hw", num)
-        print(thread.posts[0].body_text)
+        print(thread.op.body_text)
         cursor = thread.posts[-1].num + 1
         batch = await api.posts_after("hw", num, cursor)
         for reply in batch.posts:
@@ -44,6 +44,28 @@ async def main() -> None:
 
 asyncio.run(main())
 ```
+
+## One post from a browser link
+
+In 2.1, `api.resolve_post(url)` fetches the opener or the exact numeric anchor in one mobile GET. It accepts a string or a `ThreadLink`. A missing reply raises an API error. A post from another thread raises `Api2chValidationError`. Neither case falls back to the opener.
+
+```python
+from html import escape
+
+from api2ch import Api2chAsync, parse_link
+
+
+async def preview(api: Api2chAsync, url: str) -> tuple[str, str] | None:
+    link = parse_link(url, base_url=api.api_base)
+    if link is None:
+        return None
+    post = await api.resolve_post(link)
+    return api.url_for(post), escape(post.body_text)
+```
+
+`parse_link` does no I/O. It returns `None` for an invalid link. A parsed link has `board`, `thread_id`, optional `post_id`, `target_id` (the selected post) and `is_reply`. `parse_url` still returns the 2.0 tuple without the anchor. Historical domains such as `2ch.pm` are accepted as identifiers. All reads use the configured client origin.
+
+For a known board and post number, use `api.post(board, num)`. For an already loaded thread, use `thread.op` or `thread.get_post(num)`. The latter returns `None` for a missing post and never makes a request.
 
 ## Choose a read
 
@@ -59,6 +81,7 @@ asyncio.run(main())
 | `thread_info(board, thread)` | `ThreadInfo` | `.num`, `.timestamp`, `.posts` (reply count) |
 | `posts_after(board, thread, num)` | `ResponseThreadPostsByNum` | `.posts` for board post numbers ≥ `num` |
 | `post(board, num)` | `Post` | A single post by board-wide number |
+| `resolve_post(link)` | `Post` | A single opener or reply, checked against its thread |
 | `download(file, destination, ...)` | `DownloadResult` | `.path`, `.bytes_written` and `.skipped` |
 
 Board IDs use lowercase letters, digits and underscores. IDs accept positive integers or ASCII decimal strings. `Post.num` is the board-wide ID. `Post.number` is the optional position within the thread. `post.parent_id` resolves the thread ID even for an opening post.
@@ -81,6 +104,8 @@ def save_preview(file: File, directory: Path) -> Path:
         saved = api.download(file, directory, thumbnail=True, max_bytes=256 * 1024)
         return saved.path
 ```
+
+Use `api.url_for(file)` or `api.url_for(file, thumbnail=True)` for validated media URLs. Invalid paths raise `ValueError` before any I/O. `post.has_files`, `file.is_image`, `file.is_video` and `file.mime_type` are metadata hints. Unknown types may have no MIME value.
 
 Downloads stream to a temporary file alongside the destination. Existing files are skipped by default. Set `skip_if_exists=False` to replace after success. Use a trusted destination directory and set a byte limit when processing untrusted media. A mirror may redirect media to another 2ch origin.
 

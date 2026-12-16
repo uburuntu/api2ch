@@ -18,7 +18,9 @@ from api2ch import (
     Board,
     File,
     Post,
+    ThreadLink,
     ThreadSummary,
+    parse_link,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.e2e, pytest.mark.asyncio]
@@ -112,6 +114,21 @@ async def test_thread_and_mobile_reads(live, board):
     assert (await call(live.posts_after, board, op.num, ABSENT)).posts == []
 
 
+async def test_resolve_live_op_and_reply(live):
+    thread = await discover(live, "hw")
+    op = thread.op
+    reply = thread.posts[len(thread.posts) // 2]
+    assert thread.get_post(reply.num) is reply
+    # Historical domains are identifiers only. All reads stay on the selected mirror.
+    opener = await call(live.resolve_post, f"https://2ch.pm/hw/res/{op.num}.html")
+    assert opener.is_op and opener.num == op.num and opener.board == "hw"
+    link = parse_link(live.url_for(reply), base_url=ORIGIN)
+    assert link == ThreadLink("hw", op.num, reply.num) and link.is_reply
+    resolved = await call(live.resolve_post, link)
+    assert resolved.num == reply.num and resolved.parent_id == op.num
+    assert live.url_for(resolved) == f"{ORIGIN}/hw/res/{op.num}.html#{reply.num}"
+
+
 @pytest.mark.parametrize(
     ("name", "args", "error", "code"),
     [
@@ -150,6 +167,7 @@ async def test_thumbnail(live, tmp_path: Path):
     if not candidates:
         candidates = thumbnails((await call(live.catalog, "pr")).threads)
     for file in candidates[:4]:
+        assert live.url_for(file, thumbnail=True) == ORIGIN + "/" + file.thumbnail.lstrip("/")
         try:
             saved = await call(live.download, file, tmp_path, thumbnail=True, max_bytes=THUMB_LIMIT)
         except Api2chHTTPError as exc:

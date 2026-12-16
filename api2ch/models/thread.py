@@ -1,6 +1,7 @@
 import datetime
 
 from api2ch.config import API_BASE
+from api2ch.links import ThreadLink
 from api2ch.models.base import Base, Text
 from api2ch.models.post import Post
 from api2ch.utils import clear_html, convert_html
@@ -28,6 +29,11 @@ class ThreadSummary(Base):
         return self.num
 
     @property
+    def display_title(self) -> str:
+        """Plain subject, then plain comment, then the thread number."""
+        return self.header.strip() or self.body_text.strip() or f"№{self.num}"
+
+    @property
     def header(self) -> str:
         return clear_html(self.subject)
 
@@ -46,7 +52,7 @@ class ThreadSummary(Base):
         return datetime.datetime.fromtimestamp(self.lasthit, tz=tz)
 
     def url(self, board: str, base_url: str = API_BASE) -> str:
-        return f"{base_url.rstrip('/')}/{board}/res/{self.thread_id}.html"
+        return ThreadLink(board, self.num).url(base_url)
 
 
 ThreadWithStats = ThreadSummary
